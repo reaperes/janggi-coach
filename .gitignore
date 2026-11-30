@@ -1,0 +1,9 @@
+node_modules
+dist
+.DS_Store
+*.local
+.idea
+
+# Populated automatically by scripts/setup-engine.mjs on pnpm install
+public/engine/
+public/nnue/*.nnue

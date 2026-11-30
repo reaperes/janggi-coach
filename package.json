@@ -1,0 +1,23 @@
+{
+  "name": "janggi-coach",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "setup:engine": "node scripts/setup-engine.mjs",
+    "postinstall": "node scripts/setup-engine.mjs",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "fairy-stockfish-nnue.wasm": "^1.1.12",
+    "ffish-es6": "^0.7.10"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0"
+  }
+}

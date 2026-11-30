@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>NNUE</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>將</text></svg>" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <span class="brand-mark">將</span>
+        <div>
+          <h1>장기 코치</h1>
+          <p>혼자 초·한을 번갈아 두고, 막히면 힌트를 받아 보세요.</p>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="board-wrap">
+        <svg id="board" class="board" role="img" aria-label="장기판"></svg>
+
+        <div class="nav-row" role="group" aria-label="기보 이동">
+          <button id="nav-first" class="btn btn-nav" type="button" title="처음으로 (Home)">« 처음</button>
+          <button id="nav-back" class="btn btn-nav" type="button" title="한 수 뒤로 (←)">‹ 뒤로</button>
+          <button id="nav-forward" class="btn btn-nav" type="button" title="한 수 앞으로 (→)">앞으로 ›</button>
+          <button id="nav-last" class="btn btn-nav" type="button" title="마지막 수로 (End)">끝 »</button>
+        </div>
+
+        <div class="card record-card">
+          <h2>기보</h2>
+          <ol id="move-list" class="move-list"></ol>
+        </div>
+      </section>
+
+      <aside class="panel">
+        <div id="status" class="card status"></div>
+
+        <div class="card">
+          <div class="row">
+            <button id="hint-btn" class="btn btn-primary" type="button" disabled>힌트</button>
+            <label class="field">
+              생각 시간
+              <select id="hint-time">
+                <option value="1000">1초</option>
+                <option value="3000" selected>3초</option>
+                <option value="7000">7초</option>
+                <option value="15000">15초</option>
+              </select>
+            </label>
+          </div>
+          <p id="engine-status" class="muted">엔진 준비 중…</p>
+          <ol id="hint-list" class="hint-list"></ol>
+        </div>
+
+        <div class="card">
+          <h2>컴퓨터 대국</h2>
+          <div class="row wrap">
+            <button id="computer-btn" class="btn" type="button" disabled>컴퓨터와 두기</button>
+            <button id="computer-swap" class="btn" type="button" hidden>진영 바꾸기</button>
+            <label class="field">
+              난이도
+              <select id="computer-level">
+                <option value="-8">쉬움</option>
+                <option value="6" selected>보통</option>
+                <option value="20">강함</option>
+              </select>
+            </label>
+          </div>
+          <p id="computer-info" class="muted"></p>
+        </div>
+
+        <div class="card">
+          <div class="row wrap">
+            <button id="pass-btn" class="btn" type="button">한수쉼</button>
+            <button id="undo-btn" class="btn" type="button">무르기</button>
+            <button id="flip-btn" class="btn" type="button">판 돌리기</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>새 대국</h2>
+          <p class="muted">상차림을 고르세요. 화면에 놓이는 모양 그대로입니다.</p>
+          <div id="setup-picker" class="setup-picker"></div>
+          <div class="row">
+            <button id="new-btn" class="btn" type="button">새 대국 시작</button>
+          </div>
+        </div>
+
+        <p class="muted foot">
+          규칙·추론: Fairy-Stockfish (janggimodern, NNUE) · GPL-3.0
+        </p>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

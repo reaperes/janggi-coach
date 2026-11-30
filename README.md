@@ -1,1 +1,49 @@
 # janggi-coach
+
+A Janggi (Korean chess) practice and coaching app that runs entirely in the browser. There is no backend; inference runs locally through WebAssembly.
+
+- **Solo play**: one person plays both Cho and Han in turn. Click a piece to see where it can go.
+- **Hints**: Fairy-Stockfish (WASM, NNUE) reads the current position and lists three candidate moves. The selected candidate's expected line is drawn on the board up to 10 moves ahead. Finished hint searches are cached in memory, so asking again in the same position is instant (a reload clears the cache).
+- **Evaluation bar**: every position is evaluated in the background and shown as a Cho/Han bar with the engine's score.
+- **Play the computer**: continue from the position on the board against the engine, with three difficulty levels and a button to swap sides.
+- **Rules**: the `janggimodern` variant of Fairy-Stockfish. Legal moves are judged by `ffish-es6` (WASM), which shares the same code base.
+- Step back and forward through the game (buttons, arrow keys, or clicking a move), pass, undo, board flip, four opening setups per side, score display (1.5 bonus for Han), and resume after reload.
+
+## Getting started
+
+```bash
+pnpm install    # places the engine (WASM) and the Janggi NNUE under public/
+pnpm dev        # http://localhost:5173
+```
+
+```bash
+pnpm build && pnpm preview   # check the static build
+```
+
+## Structure
+
+| File | Role |
+| --- | --- |
+| `src/game.ts` | Rules through ffish-es6 (legal moves, check, game end, setup FEN) |
+| `src/engine.ts` | Fairy-Stockfish WASM loading, NNUE, UCI search (MultiPV) |
+| `src/board.ts` | SVG board rendering and click handling |
+| `src/main.ts` | UI state and event wiring (hints and their cache, evaluation, computer play) |
+| `scripts/setup-engine.mjs` | Copies engine files and downloads the NNUE (`pnpm setup:engine`) |
+
+## Deployment
+
+The engine uses multi-threaded WASM (SharedArrayBuffer), so the page must be served with the headers below.
+`vite dev` and `vite preview` already send them.
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+- Netlify / Cloudflare Pages: `public/_headers` is applied as is.
+- Hosts where headers cannot be changed (GitHub Pages, etc.) need a workaround such as `coi-serviceworker`.
+- `public/engine/` and the NNUE file are not committed. `pnpm install` restores them before a build.
+
+## License
+
+Fairy-Stockfish and ffish-es6 are GPL-3.0, so this app must also be distributed under GPL-3.0 terms.

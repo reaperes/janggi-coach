@@ -1,0 +1,842 @@
+import './style.css';
+import { BoardRenderer, sideColorClass, type Arrow } from './board';
+import { Engine, type Candidate } from './engine';
+import { Game, loadRules } from './game';
+import { isPass, parseUci, sameSquare } from './notation';
+import {
+  PIECE_HANJA,
+  SETUP_LABEL,
+  SIDE_NAME,
+  type PieceKind,
+  type Setup,
+  type Side,
+  type Square,
+} from './types';
+
+const STORAGE_KEY = 'janggi-coach:v1';
+const MULTI_PV = 3;
+/** How many moves of a hint's expected line are drawn on the board. */
+const LINE_PLIES = 10;
+/** Thinking time for the always-on evaluation shown in the status card. */
+const EVAL_MOVETIME_MS = 800;
+/** Centipawn scale of the evaluation bar: this much advantage fills about 73% of it. */
+const EVAL_BAR_SCALE = 300;
+/** Thinking time per computer move. Strength is set by the level picker (engine Skill Level). */
+const COMPUTER_MOVETIME_MS = 1000;
+
+function $<T extends Element>(selector: string): T {
+  const el = document.querySelector<T>(selector);
+  if (!el) throw new Error(`요소를 찾지 못했습니다: ${selector}`);
+  return el;
+}
+
+const els = {
+  board: $<SVGSVGElement>('#board'),
+  status: $<HTMLDivElement>('#status'),
+  hintBtn: $<HTMLButtonElement>('#hint-btn'),
+  hintTime: $<HTMLSelectElement>('#hint-time'),
+  hintList: $<HTMLOListElement>('#hint-list'),
+  engineStatus: $<HTMLParagraphElement>('#engine-status'),
+  computerBtn: $<HTMLButtonElement>('#computer-btn'),
+  computerSwap: $<HTMLButtonElement>('#computer-swap'),
+  computerLevel: $<HTMLSelectElement>('#computer-level'),
+  computerInfo: $<HTMLParagraphElement>('#computer-info'),
+  passBtn: $<HTMLButtonElement>('#pass-btn'),
+  undoBtn: $<HTMLButtonElement>('#undo-btn'),
+  flipBtn: $<HTMLButtonElement>('#flip-btn'),
+  moveList: $<HTMLOListElement>('#move-list'),
+  navFirst: $<HTMLButtonElement>('#nav-first'),
+  navBack: $<HTMLButtonElement>('#nav-back'),
+  navForward: $<HTMLButtonElement>('#nav-forward'),
+  navLast: $<HTMLButtonElement>('#nav-last'),
+  setupPicker: $<HTMLDivElement>('#setup-picker'),
+  newBtn: $<HTMLButtonElement>('#new-btn'),
+};
+
+interface Saved {
+  cho: Setup;
+  han: Setup;
+  moves: string[];
+  /** Number of moves currently on the board; the rest of `moves` are ahead of it. */
+  ply: number;
+  flipped: boolean;
+}
+
+const isSetup = (v: unknown): v is Setup => typeof v === 'string' && v in SETUP_LABEL;
+
+function loadSaved(): Saved | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Partial<Saved>;
+    if (!isSetup(data.cho) || !isSetup(data.han) || !Array.isArray(data.moves)) return null;
+    const moves = data.moves.filter((m): m is string => typeof m === 'string');
+    const ply = typeof data.ply === 'number' ? data.ply : moves.length;
+    return { cho: data.cho, han: data.han, moves, ply, flipped: data.flipped === true };
+  } catch {
+    return null;
+  }
+}
+
+const engine = new Engine();
+let game!: Game;
+/** Moves ahead of the current position after stepping back; future[0] is the next one. */
+let future: string[] = [];
+let selected: Square | null = null;
+let flipped = false;
+/** Setups picked for the next game, as they read on screen (see screenSetup). */
+let picked: Record<Side, Setup> = { cho: 'mssm', han: 'mssm' };
+let engineError: string | null = null;
+let engineProgress = '엔진 준비 중…';
+
+/** Hint state. Results from a search are dropped once the token changes. */
+let hintToken = 0;
+let thinking = false;
+let hint: Candidate[] = [];
+/** True when the hints on screen came from the cache instead of a fresh search. */
+let hintCached = false;
+
+interface CachedHint {
+  movetimeMs: number;
+  candidates: Candidate[];
+}
+/**
+ * Finished hint searches, kept in memory for this page session only (a reload clears it).
+ * Keyed by the exact game line, so asking again in the same position is instant.
+ */
+const hintCache = new Map<string, CachedHint>();
+const HINT_CACHE_LIMIT = 300;
+
+function hintCacheKey(): string {
+  return `${game.initialFen}|${game.uciMoves.join(' ')}`;
+}
+
+function storeHint(key: string, entry: CachedHint): void {
+  // Re-inserting moves the key to the end, so the oldest entry is always first.
+  hintCache.delete(key);
+  hintCache.set(key, entry);
+  if (hintCache.size > HINT_CACHE_LIMIT) {
+    const oldest = hintCache.keys().next().value;
+    if (oldest !== undefined) hintCache.delete(oldest);
+  }
+}
+
+/**
+ * Rank of the selected hint (highlighted blue in the list); its expected line is drawn
+ * on the board. It is only null while there are no hints.
+ */
+let selectedHint: number | null = null;
+
+/** Engine evaluation of the current position, from Cho's point of view. */
+interface Evaluation {
+  type: 'cp' | 'mate';
+  value: number;
+  depth: number;
+}
+let evaluation: Evaluation | null = null;
+/** True while `evaluation` still belongs to the previous position and a new one is on its way. */
+let evalPending = false;
+let evalToken = 0;
+let evalTimer: number | undefined;
+
+/** The side the computer plays, or null when one person plays both sides. */
+let computerSide: Side | null = null;
+let computerThinking = false;
+let computerToken = 0;
+
+const renderer = new BoardRenderer(els.board, onSquareClick);
+
+/** The engine scores from the side to move; store it from Cho's side so the sign is stable. */
+function setEvaluation(cand: Candidate, turn: Side): void {
+  const sign = turn === 'cho' ? 1 : -1;
+  evaluation = { type: cand.score.type, value: cand.score.value * sign, depth: cand.depth };
+  evalPending = false;
+}
+
+function cancelBackgroundEval(): void {
+  evalToken += 1;
+  window.clearTimeout(evalTimer);
+}
+
+/** Evaluates the current position in the background, shortly after it settles. */
+function scheduleEval(): void {
+  cancelBackgroundEval();
+  if (!engine.ready || game.outcome().over) return;
+  // Keep showing the last value (dimmed) instead of snapping the bar back to the middle.
+  evalPending = true;
+  const token = evalToken;
+  // The short delay keeps stepping through the move list from starting a search per step.
+  evalTimer = window.setTimeout(() => {
+    if (token !== evalToken) return;
+    const turn = game.turn;
+    engine
+      .analyze(game.initialFen, game.uciMoves, {
+        movetimeMs: EVAL_MOVETIME_MS,
+        multiPv: 1,
+        onUpdate: (candidates) => {
+          const best = candidates[0];
+          if (token !== evalToken || !best) return;
+          setEvaluation(best, turn);
+          renderStatus();
+        },
+      })
+      .catch(() => undefined);
+  }, 200);
+}
+
+function save(): void {
+  try {
+    const data: Saved = {
+      cho: game.choSetup,
+      han: game.hanSetup,
+      moves: [...game.uciMoves, ...future],
+      ply: game.history.length,
+      flipped,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // Carry on without saving when storage is unavailable.
+  }
+}
+
+function clearHint(): void {
+  hintToken += 1;
+  thinking = false;
+  hint = [];
+  hintCached = false;
+  selectedHint = null;
+  engine.stop();
+}
+
+/**
+ * @param byPlay false when the position was reached by stepping through the move list;
+ *   the computer then only moves if there is nothing ahead that it would overwrite.
+ */
+function afterPositionChange(byPlay = true): void {
+  selected = null;
+  clearHint();
+  computerToken += 1;
+  computerThinking = false;
+  if (shouldComputerMove(byPlay)) startComputerMove();
+  else scheduleEval();
+  save();
+  render();
+}
+
+function shouldComputerMove(byPlay: boolean): boolean {
+  return (
+    computerSide === game.turn &&
+    engine.ready &&
+    !game.outcome().over &&
+    (byPlay || future.length === 0)
+  );
+}
+
+function startComputerMove(): void {
+  // This search doubles as the evaluation of the position, so skip the background one.
+  cancelBackgroundEval();
+  evalPending = true;
+  const token = ++computerToken;
+  const turn = game.turn;
+  computerThinking = true;
+  engine
+    .analyze(game.initialFen, game.uciMoves, {
+      movetimeMs: COMPUTER_MOVETIME_MS,
+      multiPv: 1,
+      skillLevel: Number(els.computerLevel.value),
+      onUpdate: (candidates) => {
+        const best = candidates[0];
+        if (token !== computerToken || !best) return;
+        setEvaluation(best, turn);
+        renderStatus();
+      },
+    })
+    .then((result) => {
+      if (token !== computerToken) return;
+      computerThinking = false;
+      if (result.bestMove) playMove(result.bestMove);
+      else render();
+    })
+    .catch(() => {
+      if (token !== computerToken) return;
+      computerThinking = false;
+      render();
+    });
+}
+
+/** Starts or stops playing against the computer from the position on the board. */
+function toggleComputer(): void {
+  if (computerSide) {
+    computerSide = null;
+    afterPositionChange(false);
+    return;
+  }
+  // The user keeps the side that is about to move; the computer takes the other one.
+  computerSide = game.turn === 'cho' ? 'han' : 'cho';
+  // Continue from the position shown, dropping any moves ahead of it.
+  future = [];
+  afterPositionChange();
+}
+
+/**
+ * The setup pickers describe the back rank as it reads on screen, left to right.
+ * Internally a setup is stored from each side's own seat, so the side drawn at
+ * the top of the board (which faces the viewer) reads mirrored.
+ */
+function screenSetup(side: Side, setup: Setup): Setup {
+  const topSide: Side = flipped ? 'cho' : 'han';
+  return side === topSide ? ([...setup].reverse().join('') as Setup) : setup;
+}
+
+function syncSetupPickers(): void {
+  picked = {
+    cho: screenSetup('cho', game.choSetup),
+    han: screenSetup('han', game.hanSetup),
+  };
+  renderSetupPicker();
+}
+
+/** Draws each setup as the back rank it produces, so the choice looks like the board. */
+function renderSetupPicker(): void {
+  const top: Side = flipped ? 'cho' : 'han';
+  const bottom: Side = flipped ? 'han' : 'cho';
+  els.setupPicker.replaceChildren();
+  for (const side of [top, bottom]) {
+    const group = el('div', 'setup-group');
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-label', `${SIDE_NAME[side]} 상차림`);
+    const title = el('div', 'setup-title');
+    title.append(
+      el('span', `turn-dot small ${sideColorClass(side)}`),
+      el('strong', sideColorClass(side), SIDE_NAME[side]),
+      el('span', 'muted', side === top ? '화면 위쪽' : '화면 아래쪽'),
+    );
+    const options = el('div', 'setup-options');
+    for (const setup of Object.keys(SETUP_LABEL) as Setup[]) {
+      const selected = picked[side] === setup;
+      const option = el('button', `setup-option${selected ? ' selected' : ''}`);
+      option.type = 'button';
+      option.dataset.side = side;
+      option.dataset.setup = setup;
+      option.setAttribute('role', 'radio');
+      option.setAttribute('aria-checked', String(selected));
+
+      // Chariot + pair | pair + chariot, left to right as drawn on screen. The guards
+      // never move, so they are left out to keep the pieces large enough to read.
+      const kinds = [...setup].map((c): PieceKind => (c === 'm' ? 'n' : 'b'));
+      const rank: [PieceKind, boolean][] = [
+        ['r', false],
+        [kinds[0]!, true],
+        [kinds[1]!, true],
+        [kinds[2]!, true],
+        [kinds[3]!, true],
+        ['r', false],
+      ];
+      const row = el('span', `setup-rank ${sideColorClass(side)}`);
+      rank.forEach(([kind, varies], i) => {
+        if (i === 3) row.append(el('span', 'setup-gap'));
+        row.append(el('span', varies ? 'setup-chip varies' : 'setup-chip', PIECE_HANJA[side][kind]));
+      });
+      option.append(row, el('span', 'setup-name', SETUP_LABEL[setup]));
+      option.addEventListener('click', () => {
+        picked[side] = setup;
+        renderSetupPicker();
+      });
+      options.append(option);
+    }
+    group.append(title, options);
+    els.setupPicker.append(group);
+  }
+}
+
+/** Plays a move from the current position. A move off the stored line discards what was ahead. */
+function playMove(uci: string): void {
+  if (!game.play(uci)) return;
+  if (future[0] === uci) future.shift();
+  else future = [];
+  afterPositionChange();
+}
+
+/** Steps back or forward through the game without deleting any moves. */
+function goTo(ply: number): void {
+  const target = Math.max(0, Math.min(ply, game.history.length + future.length));
+  if (target === game.history.length) return;
+  while (game.history.length > target) {
+    future.unshift(game.history[game.history.length - 1]!.move.uci);
+    game.undo();
+  }
+  while (game.history.length < target) {
+    const next = future[0];
+    if (next === undefined || !game.play(next)) break;
+    future.shift();
+  }
+  afterPositionChange(false);
+}
+
+function onSquareClick(sq: Square): void {
+  if (game.outcome().over || computerThinking) return;
+  if (selected) {
+    const from = selected;
+    if (sameSquare(from, sq)) {
+      selected = null;
+      render();
+      return;
+    }
+    const move = game
+      .legalMoves()
+      .find((m) => !isPass(m) && sameSquare(m.from, from) && sameSquare(m.to, sq));
+    if (move) {
+      playMove(move.uci);
+      return;
+    }
+  }
+  const piece = game.pieceAt(sq);
+  selected = piece && piece.side === game.turn ? sq : null;
+  render();
+}
+
+function startNewGame(cho: Setup, han: Setup, moves: string[] = [], ply = moves.length): void {
+  game?.dispose();
+  game = new Game(cho, han, moves);
+  future = [];
+  afterPositionChange();
+  goTo(ply);
+}
+
+async function requestHint(): Promise<void> {
+  if (!engine.ready || thinking || computerThinking || game.outcome().over) return;
+  const token = ++hintToken;
+  // The hint search replaces the background evaluation and feeds the bar itself.
+  cancelBackgroundEval();
+  const turn = game.turn;
+  const movetimeMs = Number(els.hintTime.value);
+  const cacheKey = hintCacheKey();
+
+  // Reuse an earlier search of this position unless a longer one is being asked for now.
+  const cached = hintCache.get(cacheKey);
+  if (cached && cached.movetimeMs >= movetimeMs) {
+    storeHint(cacheKey, cached);
+    hint = cached.candidates;
+    hintCached = true;
+    selectedHint = 1;
+    const best = hint.find((cand) => cand.rank === 1);
+    if (best) setEvaluation(best, turn);
+    render();
+    return;
+  }
+
+  thinking = true;
+  hintCached = false;
+  hint = [];
+  // The best move starts out selected, so its line shows up without any interaction.
+  selectedHint = 1;
+  render();
+  try {
+    const result = await engine.analyze(game.initialFen, game.uciMoves, {
+      movetimeMs,
+      multiPv: MULTI_PV,
+      onUpdate: (candidates) => {
+        if (token !== hintToken) return;
+        hint = candidates;
+        const best = candidates.find((cand) => cand.rank === 1);
+        if (best) setEvaluation(best, turn);
+        render();
+      },
+    });
+    if (token !== hintToken) return;
+    hint = result.candidates;
+    // Only searches that ran to the end get here; interrupted ones are never cached.
+    if (hint.length > 0) storeHint(cacheKey, { movetimeMs, candidates: hint });
+  } catch (err) {
+    if (token !== hintToken) return;
+    engineError = err instanceof Error ? err.message : String(err);
+  }
+  thinking = false;
+  render();
+}
+
+function formatScore(cand: Candidate, turn: Side): string {
+  const other: Side = turn === 'cho' ? 'han' : 'cho';
+  const { type, value } = cand.score;
+  if (type === 'mate') {
+    const winner = value > 0 ? turn : other;
+    return `${SIDE_NAME[winner]} ${Math.abs(value)}수 외통`;
+  }
+  if (value === 0) return '균형';
+  const ahead = value > 0 ? turn : other;
+  return `${SIDE_NAME[ahead]} +${(Math.abs(value) / 100).toFixed(2)}`;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = '',
+  text = '',
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function renderStatus(): void {
+  const outcome = game.outcome();
+  const score = game.score();
+  const box = els.status;
+  box.replaceChildren();
+
+  const headline = el('div', 'status-headline');
+  if (outcome.over) {
+    headline.append(
+      el(
+        'strong',
+        outcome.winner ? sideColorClass(outcome.winner) : '',
+        outcome.winner ? `${SIDE_NAME[outcome.winner]} 승` : '무승부',
+      ),
+      el('span', 'muted', ` · ${outcome.reason}`),
+    );
+  } else {
+    headline.append(
+      el('span', `turn-dot ${sideColorClass(game.turn)}`),
+      el('strong', sideColorClass(game.turn), `${SIDE_NAME[game.turn]} 차례`),
+    );
+    if (game.inCheck()) headline.append(el('span', 'badge-check', '장군!'));
+    if (computerThinking) headline.append(el('span', 'muted', '컴퓨터 생각 중…'));
+  }
+
+  const scores = el('div', 'status-scores');
+  scores.append(
+    el('span', 'side-cho', `초 ${score.cho}점`),
+    el('span', 'muted', ' : '),
+    el('span', 'side-han', `한 ${score.han}점`),
+    el(
+      'span',
+      'muted',
+      future.length > 0
+        ? ` · ${game.history.length}/${game.history.length + future.length}수 (되돌아보는 중)`
+        : ` · ${game.history.length}수째`,
+    ),
+  );
+  box.append(headline, scores, evaluationRow(outcome));
+}
+
+/** A bar split between Cho (left) and Han (right), plus the engine's number. */
+function evaluationRow(outcome: ReturnType<Game['outcome']>): HTMLElement {
+  let choShare = 50;
+  let text: string;
+  let detail = '';
+  if (outcome.over) {
+    choShare = outcome.winner === 'cho' ? 100 : outcome.winner === 'han' ? 0 : 50;
+    text = outcome.winner ? `${SIDE_NAME[outcome.winner]} 승` : '무승부';
+  } else if (!evaluation) {
+    text = engineError ? '계산할 수 없습니다' : '계산 중…';
+  } else {
+    const { type, value, depth } = evaluation;
+    const ahead: Side = value >= 0 ? 'cho' : 'han';
+    if (type === 'mate') {
+      choShare = value > 0 ? 100 : 0;
+      text = `${SIDE_NAME[ahead]} ${Math.abs(value)}수 외통`;
+    } else {
+      choShare = 100 / (1 + Math.exp(-value / EVAL_BAR_SCALE));
+      text = value === 0 ? '균형' : `${SIDE_NAME[ahead]} +${(Math.abs(value) / 100).toFixed(2)}`;
+    }
+    detail = evalPending ? '계산 중…' : `깊이 ${depth}`;
+  }
+
+  const row = el('div', !outcome.over && evaluation && evalPending ? 'eval eval-pending' : 'eval');
+  const bar = el('div', 'eval-bar');
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', `형세: ${text}`);
+  const fill = el('div', 'eval-fill');
+  fill.style.width = `${choShare.toFixed(1)}%`;
+  bar.append(fill, el('div', 'eval-mid'));
+  const label = el('div', 'eval-label');
+  const leader: Side | null =
+    outcome.over ? (outcome.winner ?? null) : evaluation && evaluation.value !== 0
+      ? evaluation.value > 0 ? 'cho' : 'han'
+      : null;
+  label.append(
+    el('span', 'muted', '형세'),
+    el('strong', leader ? sideColorClass(leader) : '', text),
+    el('span', 'muted eval-detail', detail),
+  );
+  row.append(bar, label);
+  return row;
+}
+
+function renderHints(): void {
+  // The list is rebuilt on every engine update, so carry keyboard focus over to the new item.
+  const active = document.activeElement;
+  const refocus =
+    active instanceof HTMLElement && els.hintList.contains(active) ? active.dataset.rank : undefined;
+
+  els.hintList.replaceChildren();
+  const turn = game.turn;
+  const opponent: Side = turn === 'cho' ? 'han' : 'cho';
+  for (const cand of hint) {
+    const line = game.describeLine(cand.pv, LINE_PLIES);
+    if (line.length === 0) continue;
+    const rank = cand.rank;
+    const item = el('li', 'hint-item');
+    item.dataset.rank = String(rank);
+    item.tabIndex = 0;
+    item.setAttribute('role', 'button');
+
+    // Click (or Enter/Space) selects a hint. One hint always stays selected.
+    const select = () => {
+      if (selectedHint === rank) return;
+      selectedHint = rank;
+      renderHintFocus();
+    };
+    item.addEventListener('click', select);
+    item.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      select();
+    });
+
+    const head = el('div', 'hint-head');
+    head.append(
+      el('span', 'hint-rank', String(rank)),
+      el('strong', '', line[0]),
+      el('span', 'hint-score', formatScore(cand, turn)),
+    );
+    // The expected line, numbered in playing order to match the arrows on the board.
+    const steps = el('ol', 'hint-steps');
+    line.forEach((text, i) => {
+      const side = i % 2 === 0 ? turn : opponent;
+      const step = el('li', `hint-step ${sideColorClass(side)}`);
+      step.append(el('span', 'hint-step-no', String(i + 1)), el('span', '', text));
+      steps.append(step);
+    });
+    item.append(head, steps);
+    els.hintList.append(item);
+    if (refocus === item.dataset.rank) item.focus();
+  }
+  markSelectedHint();
+  renderEngineStatus();
+}
+
+function markSelectedHint(): void {
+  for (const item of els.hintList.querySelectorAll<HTMLElement>('.hint-item')) {
+    const isSelected = Number(item.dataset.rank) === selectedHint;
+    item.classList.toggle('hint-selected', isSelected);
+    item.setAttribute('aria-pressed', String(isSelected));
+  }
+}
+
+function renderEngineStatus(): void {
+  const selectedCand = hint.find((cand) => cand.rank === selectedHint);
+  if (engineError) {
+    els.engineStatus.textContent = engineError;
+    els.engineStatus.classList.add('error');
+  } else if (!engine.ready) {
+    els.engineStatus.textContent = engineProgress;
+  } else if (thinking) {
+    const depth = hint[0]?.depth;
+    els.engineStatus.textContent = depth ? `생각 중… (깊이 ${depth})` : '생각 중…';
+  } else if (selectedCand) {
+    // The engine sometimes reports a shorter line for weaker candidates.
+    const shown = Math.min(LINE_PLIES, selectedCand.pv.length);
+    els.engineStatus.textContent = `${selectedCand.rank}번 후보의 예상 수순 ${shown}수를 판에 그렸습니다 (깊이 ${selectedCand.depth}${hintCached ? ', 저장된 결과' : ''}). 다른 후보를 누르면 바뀝니다.`;
+  } else if (hint.length > 0) {
+    els.engineStatus.textContent = `후보 ${hint.length}개의 첫 수입니다. 후보를 누르면 ${LINE_PLIES}수 앞까지 판에 그려집니다.`;
+  } else {
+    els.engineStatus.textContent = engine.nnueActive
+      ? '엔진 준비 완료 (NNUE). 힌트를 눌러 보세요.'
+      : '엔진 준비 완료 (NNUE 미적용 — 기본 평가 사용).';
+  }
+}
+
+/** Redraws only what depends on which hint is being looked at, leaving the hint list intact. */
+function renderHintFocus(): void {
+  renderBoard();
+  markSelectedHint();
+  renderEngineStatus();
+}
+
+function renderMoves(): void {
+  els.moveList.replaceChildren();
+  const current = game.history.length;
+  // Text for the moves ahead has to be computed from the positions they are played in.
+  const ahead = game.describeLine(future, future.length);
+  const firstSide = game.history[0]?.side ?? game.turn;
+  const otherSide: Side = firstSide === 'cho' ? 'han' : 'cho';
+  const entries = [
+    ...game.history.map((played) => played.text),
+    ...ahead,
+  ];
+  let currentItem: HTMLLIElement | null = null;
+  entries.forEach((text, i) => {
+    const ply = i + 1;
+    const state = ply === current ? ' move-current' : ply > current ? ' move-future' : '';
+    const item = el('li', `move-item${state}`);
+    item.title = `${ply}수 국면으로 이동`;
+    item.append(
+      el('span', 'move-no muted', `${ply}.`),
+      el('span', `turn-dot small ${sideColorClass(i % 2 === 0 ? firstSide : otherSide)}`),
+      el('span', '', text),
+    );
+    item.addEventListener('click', () => goTo(ply));
+    if (ply === current) currentItem = item;
+    els.moveList.append(item);
+  });
+  if (entries.length === 0) {
+    els.moveList.append(el('li', 'muted', '아직 둔 수가 없습니다. 초부터 시작하세요.'));
+  }
+  const list = els.moveList;
+  const focus = currentItem as HTMLLIElement | null;
+  list.scrollTop = focus ? Math.max(0, focus.offsetTop - list.offsetTop - list.clientHeight / 2) : 0;
+}
+
+function hintArrows(): Arrow[] {
+  const arrows: Arrow[] = [];
+  const focused = hint.find((cand) => cand.rank === selectedHint);
+  if (focused) {
+    // A hint is selected: draw its expected line, alternating sides, numbered in playing order.
+    const opponent: Side = game.turn === 'cho' ? 'han' : 'cho';
+    focused.pv.slice(0, LINE_PLIES).forEach((uci, i) => {
+      const move = parseUci(uci);
+      if (!move) return;
+      arrows.push({
+        from: move.from,
+        to: move.to,
+        label: String(i + 1),
+        tone: i % 2 === 0 ? game.turn : opponent,
+        step: i,
+      });
+    });
+    return arrows;
+  }
+  for (const cand of hint) {
+    const move = parseUci(cand.move);
+    if (!move) continue;
+    arrows.push({
+      from: move.from,
+      to: move.to,
+      label: String(cand.rank),
+      tone: cand.rank === 1 ? 'primary' : 'secondary',
+    });
+  }
+  return arrows;
+}
+
+function renderBoard(): void {
+  const targets = selected
+    ? game
+        .legalMoves()
+        .filter((m) => !isPass(m) && sameSquare(m.from, selected!))
+        .map((m) => m.to)
+    : [];
+  const last = game.history[game.history.length - 1]?.move ?? null;
+  renderer.render({
+    pieces: game.pieces(),
+    flipped,
+    selected,
+    targets,
+    lastMove: last && !isPass(last) ? { from: last.from, to: last.to } : null,
+    checkedKing: !game.outcome().over && game.inCheck() ? game.kingSquare(game.turn) : null,
+    arrows: hintArrows(),
+  });
+}
+
+function render(): void {
+  const outcome = game.outcome();
+  renderBoard();
+  renderStatus();
+  renderHints();
+  renderMoves();
+
+  els.hintBtn.disabled = !engine.ready || thinking || computerThinking || outcome.over;
+  els.hintBtn.textContent = thinking ? '생각 중…' : '힌트';
+  els.passBtn.disabled = outcome.over || computerThinking || game.passMove() === null;
+
+  const playing = computerSide !== null;
+  els.computerBtn.textContent = playing ? '혼자 두기로 돌아가기' : '컴퓨터와 두기';
+  els.computerBtn.classList.toggle('btn-on', playing);
+  els.computerBtn.disabled = !playing && (!engine.ready || outcome.over);
+  els.computerSwap.hidden = !playing;
+  els.computerSwap.disabled = outcome.over;
+  if (computerSide) {
+    const mine: Side = computerSide === 'cho' ? 'han' : 'cho';
+    els.computerInfo.textContent = `나는 ${SIDE_NAME[mine]}, 컴퓨터는 ${SIDE_NAME[computerSide]}입니다. 컴퓨터 차례가 되면 자동으로 둡니다.`;
+  } else {
+    els.computerInfo.textContent = engine.ready
+      ? `지금 국면에서 이어서 둡니다. 지금 둘 차례인 ${SIDE_NAME[game.turn]}을(를) 내가 맡습니다.`
+      : '엔진이 준비되면 쓸 수 있습니다.';
+  }
+  els.undoBtn.disabled = game.history.length === 0;
+  els.navFirst.disabled = els.navBack.disabled = game.history.length === 0;
+  els.navForward.disabled = els.navLast.disabled = future.length === 0;
+}
+
+function bindEvents(): void {
+  els.hintBtn.addEventListener('click', () => void requestHint());
+  els.passBtn.addEventListener('click', () => {
+    const pass = game.passMove();
+    if (pass) playMove(pass.uci);
+  });
+  els.undoBtn.addEventListener('click', () => {
+    // Undo deletes the last move for good, along with anything ahead of it.
+    if (!game.undo()) return;
+    // Against the computer, also take back its reply so it is the user's turn again.
+    if (computerSide === game.turn) game.undo();
+    future = [];
+    afterPositionChange();
+  });
+  els.computerBtn.addEventListener('click', toggleComputer);
+  els.computerSwap.addEventListener('click', () => {
+    if (!computerSide) return;
+    computerSide = computerSide === 'cho' ? 'han' : 'cho';
+    future = [];
+    afterPositionChange();
+  });
+  els.navFirst.addEventListener('click', () => goTo(0));
+  els.navBack.addEventListener('click', () => goTo(game.history.length - 1));
+  els.navForward.addEventListener('click', () => goTo(game.history.length + 1));
+  els.navLast.addEventListener('click', () => goTo(game.history.length + future.length));
+  document.addEventListener('keydown', (ev) => {
+    if (ev.target instanceof HTMLSelectElement || ev.target instanceof HTMLInputElement) return;
+    if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    if (ev.key === 'ArrowLeft') goTo(game.history.length - 1);
+    else if (ev.key === 'ArrowRight') goTo(game.history.length + 1);
+    else if (ev.key === 'Home') goTo(0);
+    else if (ev.key === 'End') goTo(game.history.length + future.length);
+    else return;
+    ev.preventDefault();
+  });
+  els.flipBtn.addEventListener('click', () => {
+    flipped = !flipped;
+    syncSetupPickers();
+    save();
+    render();
+  });
+  els.newBtn.addEventListener('click', () => {
+    if (game.history.length + future.length > 0 && !confirm('지금 대국을 지우고 새로 시작할까요?')) return;
+    // Mirroring is its own inverse, so the same helper converts the picked value back.
+    startNewGame(screenSetup('cho', picked.cho), screenSetup('han', picked.han));
+    syncSetupPickers();
+  });
+}
+
+async function main(): Promise<void> {
+  await loadRules();
+  const saved = loadSaved();
+  flipped = saved?.flipped ?? false;
+  bindEvents();
+  startNewGame(saved?.cho ?? 'mssm', saved?.han ?? 'mssm', saved?.moves ?? [], saved?.ply);
+  syncSetupPickers();
+
+  try {
+    await engine.init((message) => {
+      engineProgress = message;
+      render();
+    });
+  } catch (err) {
+    engineError = err instanceof Error ? err.message : String(err);
+  }
+  afterPositionChange(false);
+}
+
+main().catch((err: unknown) => {
+  els.status.textContent = `시작하지 못했습니다: ${err instanceof Error ? err.message : String(err)}`;
+});
