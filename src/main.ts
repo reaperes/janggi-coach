@@ -30,7 +30,7 @@ const EXTEND_ROUNDS = 3;
 const EVAL_MOVETIME_MS = 800;
 /** Centipawn scale of the evaluation bar: this much advantage fills about 73% of it. */
 const EVAL_BAR_SCALE = 300;
-/** Thinking time per computer move. Strength is set by the level picker (engine Skill Level). */
+/** Thinking time per computer move. The engine always plays at full strength. */
 const COMPUTER_MOVETIME_MS = 1000;
 
 function $<T extends Element>(selector: string): T {
@@ -48,7 +48,6 @@ const els = {
   engineStatus: $<HTMLParagraphElement>('#engine-status'),
   computerBtn: $<HTMLButtonElement>('#computer-btn'),
   computerSwap: $<HTMLButtonElement>('#computer-swap'),
-  computerLevel: $<HTMLSelectElement>('#computer-level'),
   computerInfo: $<HTMLParagraphElement>('#computer-info'),
   passBtn: $<HTMLButtonElement>('#pass-btn'),
   undoBtn: $<HTMLButtonElement>('#undo-btn'),
@@ -263,7 +262,6 @@ function startComputerMove(): void {
     .analyze(game.initialFen, game.uciMoves, {
       movetimeMs: COMPUTER_MOVETIME_MS,
       multiPv: 1,
-      skillLevel: Number(els.computerLevel.value),
       onUpdate: (candidates) => {
         const best = candidates[0];
         if (token !== computerToken || !best) return;

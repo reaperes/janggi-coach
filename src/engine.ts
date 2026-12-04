@@ -31,8 +31,6 @@ export interface Candidate {
 export interface AnalyzeOptions {
   movetimeMs: number;
   multiPv: number;
-  /** Engine "Skill Level" (-20 weakest to 20 full strength). Defaults to full strength. */
-  skillLevel?: number;
   onUpdate?: (candidates: Candidate[]) => void;
 }
 
@@ -179,7 +177,6 @@ export class Engine {
           sf.addMessageListener(listener);
           this.searching = true;
           sf.postMessage(`setoption name MultiPV value ${opts.multiPv}`);
-          sf.postMessage(`setoption name Skill Level value ${opts.skillLevel ?? 20}`);
           const moveList = moves.length ? ` moves ${moves.join(' ')}` : '';
           sf.postMessage(`position fen ${fen}${moveList}`);
           sf.postMessage(`go movetime ${opts.movetimeMs}`);
