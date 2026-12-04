@@ -3,6 +3,7 @@ import ffishWasmUrl from 'ffish-es6/ffish.wasm?url';
 import { describeMove, isPass, parseUci, squareKey } from './notation';
 import {
   HAN_BONUS,
+  PIECE_NAME,
   PIECE_POINT,
   type Move,
   type Piece,
@@ -20,6 +21,9 @@ let ffish: FairyStockfish | null = null;
 export async function loadRules(): Promise<void> {
   if (ffish) return;
   ffish = await Module({ locateFile: () => ffishWasmUrl });
+  // ffish registers its variants lazily; FEN validation only knows Janggi pieces after a
+  // board of that variant has been created once.
+  new ffish.Board(VARIANT).delete();
 }
 
 function backRank(setup: Setup): string {
@@ -32,6 +36,95 @@ export function startFen(cho: Setup, han: Setup): string {
   // FEN runs left (a) to right (i) from Cho's view, so Han, sitting opposite, is mirrored.
   const hanRow = [...backRank(han)].reverse().join('').toLowerCase();
   return `${hanRow}/4k4/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/4K4/${backRank(cho)} w - - 0 1`;
+}
+
+/** Reads the piece placement out of a FEN. */
+export function fenPieces(fen: string): Map<string, Piece> {
+  const map = new Map<string, Piece>();
+  const rows = (fen.split(' ')[0] ?? '').split('/');
+  rows.forEach((row, i) => {
+    const rank = 10 - i;
+    let file = 0;
+    for (const ch of row) {
+      if (ch >= '0' && ch <= '9') {
+        file += Number(ch);
+        continue;
+      }
+      const lower = ch.toLowerCase();
+      if ('krcnbap'.includes(lower)) {
+        map.set(squareKey({ file, rank }), {
+          side: ch === lower ? 'han' : 'cho',
+          kind: lower as PieceKind,
+        });
+      }
+      file += 1;
+    }
+  });
+  return map;
+}
+
+export function fenTurn(fen: string): Side {
+  return fen.split(' ')[1] === 'b' ? 'han' : 'cho';
+}
+
+/** The most of each piece kind one side can have (there is no promotion in Janggi). */
+const MAX_COUNT: Record<PieceKind, number> = { k: 1, r: 2, c: 2, n: 2, b: 2, a: 2, p: 5 };
+
+/** Builds a FEN from a piece map (keys as in Game.pieces()) and the side to move. */
+export function positionFen(pieces: Map<string, Piece>, turn: Side): string {
+  const rows: string[] = [];
+  for (let rank = 10; rank >= 1; rank -= 1) {
+    let row = '';
+    let empty = 0;
+    for (let file = 0; file < 9; file += 1) {
+      const piece = pieces.get(squareKey({ file, rank }));
+      if (!piece) {
+        empty += 1;
+        continue;
+      }
+      if (empty > 0) row += String(empty);
+      empty = 0;
+      row += piece.side === 'cho' ? piece.kind.toUpperCase() : piece.kind;
+    }
+    if (empty > 0) row += String(empty);
+    rows.push(row);
+  }
+  return `${rows.join('/')} ${turn === 'cho' ? 'w' : 'b'} - - 0 1`;
+}
+
+/**
+ * Checks that a position can be played from. Returns a message for the user when it
+ * cannot, or null when it is fine.
+ */
+export function validatePosition(pieces: Map<string, Piece>, turn: Side): string | null {
+  if (!ffish) return '규칙 엔진이 아직 준비되지 않았습니다.';
+  for (const side of ['cho', 'han'] as const) {
+    const name = side === 'cho' ? '초' : '한';
+    const kings = [...pieces].filter(([, p]) => p.side === side && p.kind === 'k');
+    if (kings.length !== 1) return `${name} 궁이 ${kings.length}개입니다. 정확히 1개여야 합니다.`;
+    const [file, rank] = kings[0]![0].split(',').map(Number);
+    const inPalace =
+      file! >= 3 && file! <= 5 && (side === 'cho' ? rank! <= 3 : rank! >= 8);
+    if (!inPalace) return `${name} 궁이 궁성 밖에 있습니다.`;
+    for (const kind of Object.keys(MAX_COUNT) as PieceKind[]) {
+      const n = [...pieces.values()].filter((p) => p.side === side && p.kind === kind).length;
+      if (n > MAX_COUNT[kind]) {
+        return `${name} ${PIECE_NAME[side][kind]} 기물이 ${n}개입니다. 최대 ${MAX_COUNT[kind]}개까지 있을 수 있습니다.`;
+      }
+    }
+  }
+  const fen = positionFen(pieces, turn);
+  if (ffish.validateFen(fen, VARIANT) !== 1) return '올바르지 않은 배치입니다.';
+  // With the turn swapped, "in check" means the side that just moved left its own king
+  // attacked, which no legal game can reach.
+  const other: Side = turn === 'cho' ? 'han' : 'cho';
+  const swapped = new ffish.Board(VARIANT, positionFen(pieces, other));
+  const exposed = swapped.isCheck();
+  swapped.delete();
+  if (exposed) {
+    return `${turn === 'cho' ? '초' : '한'} 차례인데 ${other === 'cho' ? '초' : '한'} 궁이 이미 잡히는 자리에 있습니다. 차례나 배치를 확인하세요.`;
+  }
+  return null;
 }
 
 export interface PlayedMove {
@@ -47,17 +140,20 @@ export type Outcome =
 export class Game {
   private board: Board;
   readonly initialFen: string;
+  /** Set when the game started from a hand-made or imported position, not a setup. */
+  readonly customFen: string | null;
   readonly choSetup: Setup;
   readonly hanSetup: Setup;
   readonly history: PlayedMove[] = [];
   private pieceCache: Map<string, Piece> | null = null;
   private legalCache: Move[] | null = null;
 
-  constructor(cho: Setup, han: Setup, moves: string[] = []) {
+  constructor(cho: Setup, han: Setup, moves: string[] = [], customFen: string | null = null) {
     if (!ffish) throw new Error('규칙 엔진(ffish)이 아직 로드되지 않았습니다.');
     this.choSetup = cho;
     this.hanSetup = han;
-    this.initialFen = startFen(cho, han);
+    this.customFen = customFen;
+    this.initialFen = customFen ?? startFen(cho, han);
     this.board = new ffish.Board(VARIANT, this.initialFen);
     for (const uci of moves) {
       if (!this.play(uci)) break;
@@ -87,28 +183,8 @@ export class Game {
 
   pieces(): Map<string, Piece> {
     if (this.pieceCache) return this.pieceCache;
-    const map = new Map<string, Piece>();
-    const rows = this.fen.split(' ')[0]!.split('/');
-    rows.forEach((row, i) => {
-      const rank = 10 - i;
-      let file = 0;
-      for (const ch of row) {
-        if (ch >= '0' && ch <= '9') {
-          file += Number(ch);
-          continue;
-        }
-        const lower = ch.toLowerCase();
-        if ('krcnbap'.includes(lower)) {
-          map.set(squareKey({ file, rank }), {
-            side: ch === lower ? 'han' : 'cho',
-            kind: lower as PieceKind,
-          });
-        }
-        file += 1;
-      }
-    });
-    this.pieceCache = map;
-    return map;
+    this.pieceCache = fenPieces(this.fen);
+    return this.pieceCache;
   }
 
   pieceAt = (sq: Square): Piece | undefined => this.pieces().get(squareKey(sq));

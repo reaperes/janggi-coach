@@ -1,8 +1,10 @@
 import './style.css';
 import { BoardRenderer, sideColorClass, type Arrow } from './board';
 import { Engine, type Candidate } from './engine';
-import { Game, loadRules } from './game';
+import { setupEditor } from './editor';
+import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
+import { recognizeScreenshot } from './vision';
 import {
   PIECE_HANJA,
   SETUP_LABEL,
@@ -51,6 +53,10 @@ const els = {
   navLast: $<HTMLButtonElement>('#nav-last'),
   setupPicker: $<HTMLDivElement>('#setup-picker'),
   newBtn: $<HTMLButtonElement>('#new-btn'),
+  importBtn: $<HTMLButtonElement>('#import-btn'),
+  importFile: $<HTMLInputElement>('#import-file'),
+  importStatus: $<HTMLParagraphElement>('#import-status'),
+  editBtn: $<HTMLButtonElement>('#edit-btn'),
 };
 
 interface Saved {
@@ -60,6 +66,8 @@ interface Saved {
   /** Number of moves currently on the board; the rest of `moves` are ahead of it. */
   ply: number;
   flipped: boolean;
+  /** Start position when the game began from an imported or hand-made position. */
+  fen?: string;
 }
 
 const isSetup = (v: unknown): v is Setup => typeof v === 'string' && v in SETUP_LABEL;
@@ -72,7 +80,8 @@ function loadSaved(): Saved | null {
     if (!isSetup(data.cho) || !isSetup(data.han) || !Array.isArray(data.moves)) return null;
     const moves = data.moves.filter((m): m is string => typeof m === 'string');
     const ply = typeof data.ply === 'number' ? data.ply : moves.length;
-    return { cho: data.cho, han: data.han, moves, ply, flipped: data.flipped === true };
+    const fen = typeof data.fen === 'string' ? data.fen : undefined;
+    return { cho: data.cho, han: data.han, moves, ply, flipped: data.flipped === true, fen };
   } catch {
     return null;
   }
@@ -192,6 +201,7 @@ function save(): void {
       moves: [...game.uciMoves, ...future],
       ply: game.history.length,
       flipped,
+      fen: game.customFen ?? undefined,
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
@@ -395,9 +405,15 @@ function onSquareClick(sq: Square): void {
   render();
 }
 
-function startNewGame(cho: Setup, han: Setup, moves: string[] = [], ply = moves.length): void {
+function startNewGame(
+  cho: Setup,
+  han: Setup,
+  moves: string[] = [],
+  ply = moves.length,
+  customFen: string | null = null,
+): void {
   game?.dispose();
-  game = new Game(cho, han, moves);
+  game = new Game(cho, han, moves, customFen);
   future = [];
   afterPositionChange();
   goTo(ply);
@@ -681,7 +697,13 @@ function renderMoves(): void {
     els.moveList.append(item);
   });
   if (entries.length === 0) {
-    els.moveList.append(el('li', 'muted', '아직 둔 수가 없습니다. 초부터 시작하세요.'));
+    els.moveList.append(
+      el(
+        'li',
+        'muted',
+        `${game.customFen ? '불러온 국면입니다. ' : '아직 둔 수가 없습니다. '}${SIDE_NAME[game.turn]}부터 시작하세요.`,
+      ),
+    );
   }
   const list = els.moveList;
   const focus = currentItem as HTMLLIElement | null;
@@ -761,7 +783,7 @@ function render(): void {
     els.computerInfo.textContent = `나는 ${SIDE_NAME[mine]}, 컴퓨터는 ${SIDE_NAME[computerSide]}입니다. 컴퓨터 차례가 되면 자동으로 둡니다.`;
   } else {
     els.computerInfo.textContent = engine.ready
-      ? `지금 국면에서 이어서 둡니다. 지금 둘 차례인 ${SIDE_NAME[game.turn]}을(를) 내가 맡습니다.`
+      ? `지금 국면에서 이어서 둡니다. 지금 둘 차례인 ${game.turn === 'cho' ? '초를' : '한을'} 내가 맡습니다.`
       : '엔진이 준비되면 쓸 수 있습니다.';
   }
   els.undoBtn.disabled = game.history.length === 0;
@@ -769,7 +791,107 @@ function render(): void {
   els.navForward.disabled = els.navLast.disabled = future.length === 0;
 }
 
+const IMPORT_HELP =
+  '대국 화면 스크린샷을 고르거나, 이 페이지에 붙여넣기(Ctrl+V)·끌어다 놓기 하세요.';
+
+/** The dialog where an imported or hand-made position is checked before play starts. */
+const editor = setupEditor(({ fen, flipped: editorFlipped }) => {
+  flipped = editorFlipped;
+  // Playing against the computer is tied to the old game; start the new one solo.
+  computerSide = null;
+  startNewGame(game.choSetup, game.hanSetup, [], 0, fen);
+  syncSetupPickers();
+  els.importStatus.classList.remove('error');
+  els.importStatus.textContent = IMPORT_HELP;
+});
+
+/** Reads a position out of a screenshot and opens it in the editor for confirmation. */
+async function importScreenshot(image: Blob): Promise<void> {
+  els.importStatus.classList.remove('error');
+  els.importStatus.textContent = '스크린샷을 읽는 중…';
+  try {
+    const found = await recognizeScreenshot(image);
+    // Default to the side at the bottom of the screenshot: that is the player's own side.
+    const turn: Side = found.choOnTop ? 'han' : 'cho';
+    // The glow marks the piece that just moved; if it is the bottom side's, say so.
+    const turnNote =
+      `아래쪽 진영인 ${SIDE_NAME[turn]} 차례로 두었습니다.` +
+      (found.lastMover === turn
+        ? ` 다만 마지막에 둔 쪽이 ${turn === 'cho' ? '초로' : '한으로'} 보이니 차례를 확인해 주세요.`
+        : '');
+    const checkNote =
+      found.uncertain.length > 0
+        ? ` 점선으로 표시한 ${found.uncertain.length}곳은 인식이 불확실합니다.`
+        : '';
+    editor.open({
+      pieces: found.pieces,
+      flipped: found.choOnTop,
+      turn,
+      boardImage: found.boardImage,
+      uncertain: found.uncertain,
+      note: `기물 ${found.pieces.size}개를 읽었습니다. 스크린샷과 비교해 틀린 곳이 있으면 고친 뒤 시작하세요. ${turnNote}${checkNote}`,
+    });
+    els.importStatus.textContent = IMPORT_HELP;
+  } catch (err) {
+    els.importStatus.textContent = `${err instanceof Error ? err.message : String(err)} "직접 배치"로 놓을 수도 있습니다.`;
+    els.importStatus.classList.add('error');
+  }
+}
+
+function firstImage(files: FileList | null | undefined): File | null {
+  return [...(files ?? [])].find((file) => file.type.startsWith('image/')) ?? null;
+}
+
+function bindImportEvents(): void {
+  els.importBtn.addEventListener('click', () => els.importFile.click());
+  els.importFile.addEventListener('change', () => {
+    const image = firstImage(els.importFile.files);
+    // Clear the input so picking the same file again still fires a change event.
+    els.importFile.value = '';
+    if (image) void importScreenshot(image);
+  });
+  els.editBtn.addEventListener('click', () => {
+    editor.open({
+      pieces: game.pieces(),
+      flipped,
+      turn: game.turn,
+      note: '지금 판의 배치에서 출발합니다. 기물을 고쳐 놓은 뒤 시작하면 새 대국이 됩니다.',
+    });
+  });
+  document.addEventListener('paste', (ev) => {
+    const image = firstImage(ev.clipboardData?.files);
+    if (!image) return;
+    ev.preventDefault();
+    void importScreenshot(image);
+  });
+  // Drag and drop anywhere on the page.
+  let dragDepth = 0;
+  const hasFiles = (ev: DragEvent) => ev.dataTransfer?.types.includes('Files') ?? false;
+  document.addEventListener('dragenter', (ev) => {
+    if (!hasFiles(ev)) return;
+    dragDepth += 1;
+    document.body.classList.add('dropping');
+  });
+  document.addEventListener('dragleave', (ev) => {
+    if (!hasFiles(ev)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) document.body.classList.remove('dropping');
+  });
+  document.addEventListener('dragover', (ev) => {
+    if (hasFiles(ev)) ev.preventDefault();
+  });
+  document.addEventListener('drop', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('dropping');
+    const image = firstImage(ev.dataTransfer?.files);
+    if (image) void importScreenshot(image);
+  });
+}
+
 function bindEvents(): void {
+  bindImportEvents();
   els.hintBtn.addEventListener('click', () => void requestHint());
   els.passBtn.addEventListener('click', () => {
     const pass = game.passMove();
@@ -797,6 +919,8 @@ function bindEvents(): void {
   document.addEventListener('keydown', (ev) => {
     if (ev.target instanceof HTMLSelectElement || ev.target instanceof HTMLInputElement) return;
     if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    // The arrow keys must not step the game while the position editor is open on top of it.
+    if (document.querySelector('dialog[open]')) return;
     if (ev.key === 'ArrowLeft') goTo(game.history.length - 1);
     else if (ev.key === 'ArrowRight') goTo(game.history.length + 1);
     else if (ev.key === 'Home') goTo(0);
@@ -823,7 +947,18 @@ async function main(): Promise<void> {
   const saved = loadSaved();
   flipped = saved?.flipped ?? false;
   bindEvents();
-  startNewGame(saved?.cho ?? 'mssm', saved?.han ?? 'mssm', saved?.moves ?? [], saved?.ply);
+  // A stored start position is only trusted if it still passes validation.
+  const savedFen =
+    saved?.fen && validatePosition(fenPieces(saved.fen), fenTurn(saved.fen)) === null
+      ? saved.fen
+      : null;
+  startNewGame(
+    saved?.cho ?? 'mssm',
+    saved?.han ?? 'mssm',
+    savedFen || !saved?.fen ? (saved?.moves ?? []) : [],
+    savedFen || !saved?.fen ? saved?.ply : 0,
+    savedFen,
+  );
   syncSetupPickers();
 
   try {
