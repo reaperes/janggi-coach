@@ -6,6 +6,7 @@ A Janggi (Korean chess) practice and coaching app that runs entirely in the brow
 - **Hints**: Fairy-Stockfish (WASM, NNUE) reads the current position and lists three candidate moves. The selected candidate's expected line is drawn on the board up to 10 moves ahead. Finished hint searches are cached in memory, so asking again in the same position is instant (a reload clears the cache).
 - **Evaluation bar**: every position is evaluated in the background and shown as a Cho/Han bar with the engine's score.
 - **Import from a screenshot**: pick, paste, or drop a screenshot of a game and the position is read in the browser (board and grid detection, colour segmentation, glyph template matching - no server or AI API). The result opens in an editor next to the screenshot so it can be corrected before play starts. Recognition is tuned to one specific app's board and piece design. The same editor can set up any position by hand.
+- **Telegram integration (optional)**: with the relay in `../integrations/telegram-relay` running, a screenshot posted to a Telegram chat opens the import dialog automatically. Tick "텔레그램 연동" in the import card to connect.
 - **Play the computer**: continue from the position on the board against the engine at full strength, with a button to swap sides.
 - **Rules**: the `janggimodern` variant of Fairy-Stockfish. Legal moves are judged by `ffish-es6` (WASM), which shares the same code base.
 - Step back and forward through the game (buttons, arrow keys, or clicking a move), pass, undo, board flip, four opening setups per side, score display (1.5 bonus for Han), and resume after reload.
@@ -31,6 +32,7 @@ pnpm build && pnpm preview   # check the static build
 | `src/vision.ts` | Screenshot recognition: board, grid, pieces, orientation, last-move glow |
 | `src/glyph-templates.ts` | Piece glyph templates generated from reference screenshots |
 | `src/editor.ts` | Position editor dialog for checking and fixing a position |
+| `src/relay.ts` | Client for the Telegram relay (Server-Sent Events + image download) |
 | `src/main.ts` | UI state and event wiring (hints and their cache, evaluation, computer play) |
 | `scripts/setup-engine.mjs` | Copies engine files and downloads the NNUE (`pnpm setup:engine`) |
 

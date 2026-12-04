@@ -563,6 +563,45 @@ select:focus-visible {
   opacity: 1;
 }
 
+/* Telegram relay settings inside the import card */
+.relay {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.relay-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.relay-url input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.relay-url input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.relay-status-ok {
+  color: var(--cho);
+}
+
 /* Position editor dialog */
 .editor {
   width: min(96vw, 920px);

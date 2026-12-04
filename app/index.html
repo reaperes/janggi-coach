@@ -91,6 +91,17 @@
           <p id="import-status" class="muted">
             대국 화면 스크린샷을 고르거나, 이 페이지에 붙여넣기(Ctrl+V)·끌어다 놓기 하세요.
           </p>
+          <div class="relay">
+            <label class="relay-toggle">
+              <input id="relay-toggle" type="checkbox" />
+              텔레그램 연동
+            </label>
+            <label class="field relay-url">
+              중계 주소
+              <input id="relay-url" type="url" spellcheck="false" placeholder="http://127.0.0.1:8787" />
+            </label>
+            <p id="relay-status" class="muted"></p>
+          </div>
         </div>
 
         <p class="muted foot">

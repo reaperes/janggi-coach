@@ -4,6 +4,7 @@ import { Engine, type Candidate } from './engine';
 import { setupEditor } from './editor';
 import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
+import { connectRelay, DEFAULT_RELAY_URL, normalizeRelayUrl, type RelayStatus } from './relay';
 import { recognizeScreenshot } from './vision';
 import {
   PIECE_HANJA,
@@ -62,6 +63,9 @@ const els = {
   importBtn: $<HTMLButtonElement>('#import-btn'),
   importFile: $<HTMLInputElement>('#import-file'),
   importStatus: $<HTMLParagraphElement>('#import-status'),
+  relayToggle: $<HTMLInputElement>('#relay-toggle'),
+  relayUrl: $<HTMLInputElement>('#relay-url'),
+  relayStatus: $<HTMLParagraphElement>('#relay-status'),
   editBtn: $<HTMLButtonElement>('#edit-btn'),
 };
 
@@ -886,7 +890,81 @@ function firstImage(files: FileList | null | undefined): File | null {
   return [...(files ?? [])].find((file) => file.type.startsWith('image/')) ?? null;
 }
 
+const RELAY_STORAGE_KEY = 'janggi-coach:relay';
+/** Stops the current relay connection, when there is one. */
+let disconnectRelay: (() => void) | null = null;
+
+function showRelayStatus(text: string, tone: 'muted' | 'ok' | 'error' = 'muted'): void {
+  els.relayStatus.textContent = text;
+  els.relayStatus.classList.toggle('error', tone === 'error');
+  els.relayStatus.classList.toggle('relay-status-ok', tone === 'ok');
+}
+
+function describeRelayStatus(status: RelayStatus): void {
+  if (status.kind === 'connecting') {
+    showRelayStatus('중계 프로그램에 연결하는 중…');
+  } else if (status.kind === 'unreachable') {
+    showRelayStatus(
+      '중계 프로그램에 연결할 수 없습니다. 실행 중인지, 주소가 맞는지 확인하세요. 계속 다시 시도합니다.',
+      'error',
+    );
+  } else if (status.relaying) {
+    showRelayStatus('연결됨. 채널에 스크린샷을 올리면 자동으로 불러옵니다.', 'ok');
+  } else {
+    showRelayStatus(
+      '연결됐지만 중계 프로그램에 채널(TELEGRAM_CHAT_ID)이 설정되지 않았습니다.',
+      'error',
+    );
+  }
+}
+
+/** Connects to or disconnects from the Telegram relay to match the settings on screen. */
+function applyRelaySettings(): void {
+  disconnectRelay?.();
+  disconnectRelay = null;
+  const enabled = els.relayToggle.checked;
+  const typed = els.relayUrl.value.trim() || DEFAULT_RELAY_URL;
+  try {
+    localStorage.setItem(RELAY_STORAGE_KEY, JSON.stringify({ enabled, url: typed }));
+  } catch {
+    // The setting just will not be remembered.
+  }
+  if (!enabled) {
+    showRelayStatus('꺼져 있습니다. 중계 프로그램(integrations/telegram-relay)을 실행한 뒤 켜세요.');
+    return;
+  }
+  const url = normalizeRelayUrl(typed);
+  if (!url) {
+    showRelayStatus('중계 주소가 올바르지 않습니다. http://127.0.0.1:8787 같은 형식이어야 합니다.', 'error');
+    return;
+  }
+  disconnectRelay = connectRelay(url, {
+    onStatus: describeRelayStatus,
+    onScreenshot: (image) => {
+      const time = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+      showRelayStatus(`연결됨. ${time}에 받은 스크린샷을 불러왔습니다.`, 'ok');
+      void importScreenshot(image);
+    },
+    onError: (message) => showRelayStatus(message, 'error'),
+  });
+}
+
+function bindRelayEvents(): void {
+  let saved: { enabled?: unknown; url?: unknown } = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(RELAY_STORAGE_KEY) ?? '{}') as typeof saved;
+  } catch {
+    // Start from the defaults.
+  }
+  els.relayToggle.checked = saved.enabled === true;
+  els.relayUrl.value = typeof saved.url === 'string' && saved.url ? saved.url : DEFAULT_RELAY_URL;
+  els.relayToggle.addEventListener('change', applyRelaySettings);
+  els.relayUrl.addEventListener('change', applyRelaySettings);
+  applyRelaySettings();
+}
+
 function bindImportEvents(): void {
+  bindRelayEvents();
   els.importBtn.addEventListener('click', () => els.importFile.click());
   els.importFile.addEventListener('change', () => {
     const image = firstImage(els.importFile.files);
