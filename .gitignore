@@ -4,6 +4,6 @@ dist
 *.local
 .idea
 
-# Populated automatically by scripts/setup-engine.mjs on pnpm install
-public/engine/
-public/nnue/*.nnue
+# Populated automatically by app/scripts/setup-engine.mjs on pnpm install
+app/public/engine/
+app/public/nnue/*.nnue
