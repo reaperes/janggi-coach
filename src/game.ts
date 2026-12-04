@@ -241,6 +241,28 @@ export class Game {
     return out;
   }
 
+  /**
+   * Follows a line from the current position and reports how many of its moves are
+   * legal and whether the game is over where it ends (so there is nothing left to read).
+   */
+  lineStatus(ucis: string[]): { played: number; over: boolean } {
+    let played = 0;
+    try {
+      for (const uci of ucis) {
+        this.invalidate();
+        if (!this.legalMoves().some((m) => m.uci === uci)) break;
+        this.board.push(uci);
+        played += 1;
+      }
+      this.invalidate();
+      const over = this.legalMoves().length === 0 || this.board.isGameOver();
+      return { played, over };
+    } finally {
+      for (let i = played; i > 0; i -= 1) this.board.pop();
+      this.invalidate();
+    }
+  }
+
   inCheck(): boolean {
     return this.board.isCheck();
   }

@@ -19,6 +19,13 @@ const STORAGE_KEY = 'janggi-coach:v1';
 const MULTI_PV = 3;
 /** How many moves of a hint's expected line are drawn on the board. */
 const LINE_PLIES = 10;
+/**
+ * The engine sometimes ends a search with a line that is only a move or two long. Such a
+ * line is continued by searching again from where it stops: this long per extra search,
+ * and at most this many extra searches per candidate.
+ */
+const EXTEND_MOVETIME_MS = 400;
+const EXTEND_ROUNDS = 3;
 /** Thinking time for the always-on evaluation shown in the status card. */
 const EVAL_MOVETIME_MS = 800;
 /** Centipawn scale of the evaluation bar: this much advantage fills about 73% of it. */
@@ -104,6 +111,8 @@ let thinking = false;
 let hint: Candidate[] = [];
 /** True when the hints on screen came from the cache instead of a fresh search. */
 let hintCached = false;
+/** True while short hint lines are being continued with extra searches. */
+let extending = false;
 
 interface CachedHint {
   movetimeMs: number;
@@ -214,6 +223,7 @@ function clearHint(): void {
   thinking = false;
   hint = [];
   hintCached = false;
+  extending = false;
   selectedHint = null;
   engine.stop();
 }
@@ -461,6 +471,8 @@ async function requestHint(): Promise<void> {
     });
     if (token !== hintToken) return;
     hint = result.candidates;
+    await extendShortLines(token);
+    if (token !== hintToken) return;
     // Only searches that ran to the end get here; interrupted ones are never cached.
     if (hint.length > 0) storeHint(cacheKey, { movetimeMs, candidates: hint });
   } catch (err) {
@@ -468,7 +480,39 @@ async function requestHint(): Promise<void> {
     engineError = err instanceof Error ? err.message : String(err);
   }
   thinking = false;
+  extending = false;
   render();
+}
+
+/**
+ * Continues every hint line that stopped short of LINE_PLIES by searching again from
+ * the position where it ends, and appending what the engine expects from there.
+ */
+async function extendShortLines(token: number): Promise<void> {
+  const fen = game.initialFen;
+  const played = game.uciMoves;
+  for (const rank of hint.map((cand) => cand.rank)) {
+    for (let round = 0; round < EXTEND_ROUNDS; round += 1) {
+      const cand = hint.find((c) => c.rank === rank);
+      if (!cand || cand.pv.length >= LINE_PLIES) break;
+      // Nothing to add when the line already runs to the end of the game.
+      const status = game.lineStatus(cand.pv);
+      if (status.over || status.played < cand.pv.length) break;
+      if (!extending) {
+        extending = true;
+        render();
+      }
+      const more = await engine.analyze(fen, [...played, ...cand.pv], {
+        movetimeMs: EXTEND_MOVETIME_MS,
+        multiPv: 1,
+      });
+      if (token !== hintToken) return;
+      const tail = more.candidates[0]?.pv ?? (more.bestMove ? [more.bestMove] : []);
+      if (tail.length === 0) break;
+      hint = hint.map((c) => (c.rank === rank ? { ...c, pv: [...c.pv, ...tail] } : c));
+      render();
+    }
+  }
 }
 
 function formatScore(cand: Candidate, turn: Side): string {
@@ -647,6 +691,8 @@ function renderEngineStatus(): void {
     els.engineStatus.classList.add('error');
   } else if (!engine.ready) {
     els.engineStatus.textContent = engineProgress;
+  } else if (extending) {
+    els.engineStatus.textContent = '짧게 끝난 수순의 뒤를 더 읽는 중…';
   } else if (thinking) {
     const depth = hint[0]?.depth;
     els.engineStatus.textContent = depth ? `생각 중… (깊이 ${depth})` : '생각 중…';
