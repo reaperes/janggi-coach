@@ -3,7 +3,7 @@
 A Janggi (Korean chess) practice and coaching app that runs entirely in the browser. There is no backend; inference runs locally through WebAssembly.
 
 - **Solo play**: one person plays both Cho and Han in turn. Click a piece to see where it can go.
-- **Hints**: Fairy-Stockfish (WASM, NNUE) reads the current position and lists three candidate moves. The selected candidate's expected line is drawn on the board up to 10 moves ahead. Finished hint searches are cached in memory, so asking again in the same position is instant (a reload clears the cache).
+- **Hints**: Fairy-Stockfish (WASM, NNUE) reads the current position and lists three candidate moves. The selected candidate's expected line is drawn on the board up to 14 moves ahead. Finished hint searches are cached in memory, so asking again in the same position is instant (a reload clears the cache).
 - **Evaluation bar**: every position is evaluated in the background and shown as a Cho/Han bar with the engine's score.
 - **Import from a screenshot**: pick, paste, or drop a screenshot of a game and the position is read in the browser (board and grid detection, colour segmentation, glyph template matching - no server or AI API). The result opens in an editor next to the screenshot so it can be corrected before play starts. Recognition is tuned to one specific app's board and piece design. The same editor can set up any position by hand.
 - **Telegram integration (optional)**: with the relay in `../integrations/telegram-relay` running, a screenshot posted to a Telegram chat opens the import dialog automatically. Tick "텔레그램 연동" in the import card to connect.

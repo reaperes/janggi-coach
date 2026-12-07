@@ -19,14 +19,14 @@ import {
 const STORAGE_KEY = 'janggi-coach:v1';
 const MULTI_PV = 3;
 /** How many moves of a hint's expected line are drawn on the board. */
-const LINE_PLIES = 10;
+const LINE_PLIES = 14;
 /**
  * The engine sometimes ends a search with a line that is only a move or two long. Such a
  * line is continued by searching again from where it stops: this long per extra search,
  * and at most this many extra searches per candidate.
  */
 const EXTEND_MOVETIME_MS = 400;
-const EXTEND_ROUNDS = 3;
+const EXTEND_ROUNDS = 4;
 /** Thinking time for the always-on evaluation shown in the status card. */
 const EVAL_MOVETIME_MS = 800;
 /** Centipawn scale of the evaluation bar: this much advantage fills about 73% of it. */

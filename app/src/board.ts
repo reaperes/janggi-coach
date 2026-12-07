@@ -186,7 +186,7 @@ export class BoardRenderer {
     const len = Math.hypot(dx, dy);
     const tone = arrow.tone;
     const cls = `bd-arrow bd-arrow-${tone}${arrow.step === 0 ? ' bd-arrow-first' : ''}`;
-    const fade = arrow.step === undefined ? '' : ` style="opacity:${Math.max(0.4, 0.95 - arrow.step * 0.06).toFixed(2)}"`;
+    const fade = arrow.step === undefined ? '' : ` style="opacity:${Math.max(0.4, 0.95 - arrow.step * 0.042).toFixed(2)}"`;
     if (len === 0) {
       // Pass move
       return `<circle class="${cls} bd-arrow-pass" cx="${a.x}" cy="${a.y}" r="36"${fade}/>`;
