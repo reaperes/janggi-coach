@@ -29,42 +29,6 @@ p {
   margin: 0;
 }
 
-.top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--line);
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.brand-mark {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--ink);
-  color: var(--wood);
-  font-family: 'Nanum Myeongjo', 'AppleMyungjo', 'Batang', serif;
-  font-size: 26px;
-}
-
-.brand h1 {
-  font-size: 20px;
-}
-
-.brand p {
-  font-size: 13px;
-  color: var(--muted);
-}
-
 .layout {
   display: grid;
   grid-template-columns: minmax(0, 640px) minmax(300px, 380px);
