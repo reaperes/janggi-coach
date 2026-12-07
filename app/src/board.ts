@@ -125,6 +125,8 @@ export class BoardRenderer {
 
     // Draw weaker candidates first so the best move ends up on top.
     for (const arrow of [...view.arrows].reverse()) out.push(this.arrow(arrow));
+    // Labels go on top of every arrow, each in a spot no earlier label has taken.
+    out.push(this.badges(view.arrows));
 
     this.svg.innerHTML = out.join('');
   }
@@ -197,12 +199,51 @@ export class BoardRenderer {
     const sy = a.y + uy * 16;
     const ex = b.x - ux * 14;
     const ey = b.y - uy * 14;
-    const half = Math.max(11, arrow.label.length * 7 + 4);
-    const badge = `<g class="bd-arrow-badge bd-arrow-badge-${tone}">
-        <rect x="${b.x + 22 - half}" y="${b.y - 33}" width="${half * 2}" height="22" rx="11"/>
-        <text x="${b.x + 22}" y="${b.y - 22}">${arrow.label}</text>
-      </g>`;
-    return `<line class="${cls}" x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" marker-end="url(#arrow-head-${tone})"${fade}/>${badge}`;
+    return `<line class="${cls}" x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" marker-end="url(#arrow-head-${tone})"${fade}/>`;
+  }
+
+  /**
+   * Number labels for the arrows. A label normally sits at the upper right of the square
+   * its arrow ends on; when several arrows end on the same square (or on neighbours) the
+   * later ones move to another corner instead of hiding underneath.
+   */
+  private badges(arrows: Arrow[]): string {
+    // Places to try around the destination, nearest to the usual spot first.
+    const offsets: [number, number][] = [
+      [22, -22],
+      [-22, -22],
+      [22, 22],
+      [-22, 22],
+      [0, -36],
+      [0, 36],
+      [40, 0],
+      [-40, 0],
+      [44, -22],
+      [-44, -22],
+      [44, 22],
+      [-44, 22],
+    ];
+    const placed: { x: number; y: number; half: number }[] = [];
+    const out: string[] = [];
+    for (const arrow of arrows) {
+      const to = this.pos(arrow.to);
+      const half = Math.max(11, arrow.label.length * 7 + 4);
+      const fits = (x: number, y: number) =>
+        x - half >= 2 &&
+        x + half <= WIDTH - 2 &&
+        y - 11 >= 2 &&
+        y + 11 <= HEIGHT - 2 &&
+        placed.every((p) => Math.abs(p.x - x) >= p.half + half || Math.abs(p.y - y) >= 22);
+      const [ox, oy] = offsets.find(([dx, dy]) => fits(to.x + dx, to.y + dy)) ?? offsets[0]!;
+      const x = to.x + ox;
+      const y = to.y + oy;
+      placed.push({ x, y, half });
+      out.push(`<g class="bd-arrow-badge bd-arrow-badge-${arrow.tone}">
+        <rect x="${x - half}" y="${y - 11}" width="${half * 2}" height="22" rx="11"/>
+        <text x="${x}" y="${y}">${arrow.label}</text>
+      </g>`);
+    }
+    return out.join('');
   }
 }
 
