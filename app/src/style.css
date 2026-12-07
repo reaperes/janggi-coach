@@ -882,3 +882,43 @@ body.dropping::after {
   text-anchor: middle;
   dominant-baseline: central;
 }
+
+/* Tossed pieces (see toss.ts) */
+.bd-fx {
+  pointer-events: none;
+}
+
+/* A piece tossed from the edge rows rises past the board's frame; let it show. */
+.board {
+  overflow: visible;
+}
+
+.fx-edge {
+  fill: #c9a568;
+  stroke: #6b4a22;
+  stroke-width: 1.5;
+}
+
+.fx-shadow {
+  fill: #3b2408;
+}
+
+.fx-ring {
+  fill: none;
+}
+
+.fx-ring.fx-cho {
+  stroke: var(--cho);
+}
+
+.fx-ring.fx-han {
+  stroke: var(--han);
+}
+
+.fx-spark {
+  fill: #f2b632;
+}
+
+.fx-spark-pale {
+  fill: #fff1c1;
+}

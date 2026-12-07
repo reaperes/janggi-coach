@@ -1,4 +1,5 @@
 import { squareKey } from './notation';
+import { TOSS_DURATION, tossFrame } from './toss';
 import { PIECE_HANJA, type Piece, type PieceKind, type Side, type Square } from './types';
 
 const CELL = 64;
@@ -37,8 +38,23 @@ function octagon(cx: number, cy: number, r: number): string {
   return pts.join(' ');
 }
 
+/** Text shown on each side's general in place of its usual character. */
+export type GeneralLabels = Partial<Record<Side, string>>;
+
+/** The second general starts its toss this long after the first, in milliseconds. */
+const TOSS_STAGGER = 140;
+
+function escapeText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 export class BoardRenderer {
   private flipped = false;
+  private lastView: BoardView | null = null;
+  private generalLabels: GeneralLabels = {};
+  /** The toss in progress: the generals are drawn by the animation instead of as pieces. */
+  private toss: { start: number; from: GeneralLabels; to: GeneralLabels; done: () => void } | null =
+    null;
 
   constructor(
     private readonly svg: SVGSVGElement,
@@ -67,8 +83,95 @@ export class BoardRenderer {
     return this.flipped ? { file: 8 - col, rank: row + 1 } : { file: col, rank: 10 - row };
   }
 
+  /**
+   * Relabels the generals, tossing both like coins so they land showing the new text.
+   * Pass an empty object to turn them back. Resolves when they have landed.
+   */
+  relabelGenerals(next: GeneralLabels): Promise<void> {
+    if (this.toss) return Promise.resolve();
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (still || !this.lastView) {
+      this.generalLabels = next;
+      if (this.lastView) this.render(this.lastView);
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.toss = { start: performance.now(), from: this.generalLabels, to: next, done: resolve };
+      // Redraw without the two generals; the animation frames draw them from here on.
+      this.render(this.lastView!);
+      const step = (now: number) => {
+        if (!this.toss) return;
+        if (now - this.toss.start >= TOSS_DURATION + TOSS_STAGGER) {
+          const { to, done } = this.toss;
+          this.toss = null;
+          this.generalLabels = to;
+          if (this.lastView) this.render(this.lastView);
+          done();
+          return;
+        }
+        this.drawToss(now);
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  }
+
+  get generalsRelabelled(): boolean {
+    return Object.keys(this.toss ? this.toss.to : this.generalLabels).length > 0;
+  }
+
+  /** Face of a general drawn around the origin. */
+  private generalFace(side: Side, label: string | undefined): string {
+    const r = RADIUS.k;
+    const text = label ?? PIECE_HANJA[side].k;
+    // A name is wider than the single character it replaces, so it is set smaller.
+    const fontSize = Math.round(r * (label && label.length > 1 ? 0.66 : 1.12));
+    return `<polygon class="bd-piece-body" points="${octagon(0, 0, r)}"/>
+      <polygon class="bd-piece-rim" points="${octagon(0, 0, r - 4)}"/>
+      <text x="0" y="0" font-size="${fontSize}">${escapeText(text)}</text>`;
+  }
+
+  /** Draws the current frame of the toss into its own layer on top of the board. */
+  private drawToss(now: number): void {
+    const toss = this.toss;
+    const view = this.lastView;
+    if (!toss || !view) return;
+    let layer = this.svg.querySelector<SVGGElement>('#bd-fx');
+    if (!layer) {
+      layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      layer.id = 'bd-fx';
+      layer.setAttribute('class', 'bd-fx');
+      this.svg.append(layer);
+    }
+    const under: string[] = [];
+    const pieces: string[] = [];
+    const over: string[] = [];
+    (['cho', 'han'] as const).forEach((side, i) => {
+      const entry = [...view.pieces].find(([, p]) => p.side === side && p.kind === 'k');
+      if (!entry) return;
+      const [file, rank] = entry[0].split(',').map(Number);
+      const { x, y } = this.pos({ file: file!, rank: rank! });
+      const frame = tossFrame({
+        side,
+        x,
+        y,
+        radius: RADIUS.k,
+        t: now - toss.start - i * TOSS_STAGGER,
+        front: this.generalFace(side, toss.from[side]),
+        back: this.generalFace(side, toss.to[side]),
+        outline: octagon(0, 0, RADIUS.k),
+        lean: i === 0 ? 1 : -1,
+      });
+      under.push(frame.under);
+      pieces.push(frame.piece);
+      over.push(frame.over);
+    });
+    layer.innerHTML = under.join('') + pieces.join('') + over.join('');
+  }
+
   render(view: BoardView): void {
     this.flipped = view.flipped;
+    this.lastView = view;
     const out: string[] = [];
     out.push(
       `<defs>
@@ -84,6 +187,9 @@ export class BoardRenderer {
         <marker id="arrow-head-han" class="bd-arrow-head-han" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="3" markerHeight="3" orient="auto">
           <path d="M0,0 L10,5 L0,10 z"/>
         </marker>
+        <filter id="fx-soft" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="3.5"/>
+        </filter>
         <filter id="piece-shadow" x="-30%" y="-30%" width="160%" height="160%">
           <feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#3b2408" flood-opacity="0.45"/>
         </filter>
@@ -129,6 +235,8 @@ export class BoardRenderer {
     out.push(this.badges(view.arrows));
 
     this.svg.innerHTML = out.join('');
+    // Keep a running toss on screen across redraws.
+    if (this.toss) this.drawToss(performance.now());
   }
 
   private grid(): string {
@@ -171,6 +279,13 @@ export class BoardRenderer {
 
   private piece(sq: Square, piece: Piece): string {
     const { x, y } = this.pos(sq);
+    if (piece.kind === 'k') {
+      // While the generals are in the air the animation draws them.
+      if (this.toss) return '';
+      return `<g class="bd-piece bd-${piece.side}" filter="url(#piece-shadow)" transform="translate(${x} ${y})">
+      ${this.generalFace(piece.side, this.generalLabels[piece.side])}
+    </g>`;
+    }
     const r = RADIUS[piece.kind];
     const fontSize = Math.round(r * 1.12);
     return `<g class="bd-piece bd-${piece.side}" filter="url(#piece-shadow)">

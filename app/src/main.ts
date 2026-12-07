@@ -395,7 +395,41 @@ function goTo(ply: number): void {
   afterPositionChange(false);
 }
 
+/** Clicks landing on the same piece count as one gesture while they come this close together. */
+const GESTURE_GAP_MS = 450;
+let gesture = { piece: '', count: 0, at: 0 };
+
+/**
+ * Describes repeated clicks on a piece as a short phrase and offers it to the sealed note
+ * (see seal.ts). The right gesture opens the note, which holds new labels for the two
+ * generals; the same gesture again turns them back.
+ */
+function noteGesture(sq: Square): void {
+  const clicked = game.pieceAt(sq);
+  const now = performance.now();
+  const piece = clicked ? `${clicked.side}:${clicked.kind}` : '';
+  const continues = piece !== '' && piece === gesture.piece && now - gesture.at < GESTURE_GAP_MS;
+  gesture = { piece, count: continues ? gesture.count + 1 : 1, at: now };
+  if (piece === '' || gesture.count < 2) return;
+  const phrase = `${piece}:${gesture.count}`;
+  void (async () => {
+    const { unseal } = await import('./seal');
+    const note = await unseal(phrase);
+    if (note === null) return;
+    try {
+      const labels = JSON.parse(note) as { cho?: unknown; han?: unknown };
+      if (typeof labels.cho !== 'string' || typeof labels.han !== 'string') return;
+      await renderer.relabelGenerals(
+        renderer.generalsRelabelled ? {} : { cho: labels.cho, han: labels.han },
+      );
+    } catch {
+      // A note that cannot be read is simply ignored.
+    }
+  })();
+}
+
 function onSquareClick(sq: Square): void {
+  noteGesture(sq);
   if (game.outcome().over || computerThinking) return;
   if (selected) {
     const from = selected;

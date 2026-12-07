@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "fairy-stockfish-nnue.wasm": "^1.1.12",
-    "ffish-es6": "^0.7.10"
+    "ffish-es6": "^0.7.10",
+    "hash-wasm": "^4.13.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
