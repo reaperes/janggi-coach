@@ -232,7 +232,7 @@ export class BoardRenderer {
     // Draw weaker candidates first so the best move ends up on top.
     for (const arrow of [...view.arrows].reverse()) out.push(this.arrow(arrow));
     // Labels go on top of every arrow, each in a spot no earlier label has taken.
-    out.push(this.badges(view.arrows));
+    out.push(this.badges(view.arrows, view.pieces));
 
     this.svg.innerHTML = out.join('');
     // Keep a running toss on screen across redraws.
@@ -306,7 +306,7 @@ export class BoardRenderer {
     const fade = arrow.step === undefined ? '' : ` style="opacity:${Math.max(0.4, 0.95 - arrow.step * 0.042).toFixed(2)}"`;
     if (len === 0) {
       // Pass move
-      return `<circle class="${cls} bd-arrow-pass" cx="${a.x}" cy="${a.y}" r="36"${fade}/>`;
+      return `<circle class="${cls} bd-arrow-pass" data-label="${arrow.label}" cx="${a.x}" cy="${a.y}" r="36"${fade}/>`;
     }
     const ux = dx / len;
     const uy = dy / len;
@@ -314,50 +314,95 @@ export class BoardRenderer {
     const sy = a.y + uy * 16;
     const ex = b.x - ux * 14;
     const ey = b.y - uy * 14;
-    return `<line class="${cls}" x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" marker-end="url(#arrow-head-${tone})"${fade}/>`;
+    return `<line class="${cls}" data-label="${arrow.label}" x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" marker-end="url(#arrow-head-${tone})"${fade}/>`;
   }
 
   /**
-   * Number labels for the arrows. A label normally sits at the upper right of the square
-   * its arrow ends on; when several arrows end on the same square (or on neighbours) the
-   * later ones move to another corner instead of hiding underneath.
+   * Number labels for the arrows.
+   *
+   * Each label sits beside its own arrow, just behind the arrowhead, so it is clear which
+   * arrow it numbers even when several end on the same square. If that spot is taken it
+   * tries the other side of the shaft, then further back along the shaft. Spots that would
+   * cover a piece or lie on another arrow are avoided when a free one exists.
    */
-  private badges(arrows: Arrow[]): string {
-    // Places to try around the destination, nearest to the usual spot first.
-    const offsets: [number, number][] = [
-      [22, -22],
-      [-22, -22],
-      [22, 22],
-      [-22, 22],
-      [0, -36],
-      [0, 36],
-      [40, 0],
-      [-40, 0],
-      [44, -22],
-      [-44, -22],
-      [44, 22],
-      [-44, 22],
-    ];
+  private badges(arrows: Arrow[], pieces: Map<string, Piece>): string {
+    const shafts = arrows.map((arrow) => ({ a: this.pos(arrow.from), b: this.pos(arrow.to) }));
+    const occupied = [...pieces].map(([key, piece]) => {
+      const [file, rank] = key.split(',').map(Number);
+      return { ...this.pos({ file: file!, rank: rank! }), r: RADIUS[piece.kind] };
+    });
+    /** Distance from a point to an arrow's shaft. */
+    const toShaft = (x: number, y: number, s: (typeof shafts)[number]) => {
+      const dx = s.b.x - s.a.x;
+      const dy = s.b.y - s.a.y;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, ((x - s.a.x) * dx + (y - s.a.y) * dy) / len2));
+      return Math.hypot(x - (s.a.x + dx * t), y - (s.a.y + dy * t));
+    };
+
     const placed: { x: number; y: number; half: number }[] = [];
     const out: string[] = [];
-    for (const arrow of arrows) {
-      const to = this.pos(arrow.to);
+    arrows.forEach((arrow, index) => {
+      const { a, b } = shafts[index]!;
       const half = Math.max(11, arrow.label.length * 7 + 4);
-      const fits = (x: number, y: number) =>
-        x - half >= 2 &&
-        x + half <= WIDTH - 2 &&
-        y - 11 >= 2 &&
-        y + 11 <= HEIGHT - 2 &&
-        placed.every((p) => Math.abs(p.x - x) >= p.half + half || Math.abs(p.y - y) >= 22);
-      const [ox, oy] = offsets.find(([dx, dy]) => fits(to.x + dx, to.y + dy)) ?? offsets[0]!;
-      const x = to.x + ox;
-      const y = to.y + oy;
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      const spots: { x: number; y: number; cost: number }[] = [];
+      if (len === 0) {
+        // A pass has no shaft: go round its ring, starting at the upper right.
+        for (let k = 0; k < 8; k += 1) {
+          const angle = -Math.PI / 4 + (k * Math.PI) / 4;
+          spots.push({ x: b.x + 40 * Math.cos(angle), y: b.y + 40 * Math.sin(angle), cost: k * 2 });
+        }
+      } else {
+        const ux = (b.x - a.x) / len;
+        const uy = (b.y - a.y) / len;
+        // Far enough from the shaft that the label's box clears the line, whatever its angle.
+        const aside = 6 + Math.abs(uy) * half + Math.abs(ux) * 11;
+        for (let back = 30, step = 0; back <= Math.max(30, len - 18); back += 20, step += 1) {
+          for (const side of [1, -1]) {
+            spots.push({
+              x: b.x - ux * back - uy * aside * side,
+              y: b.y - uy * back + ux * aside * side,
+              cost: step * 6 + (side === 1 ? 0 : 1),
+            });
+          }
+        }
+        // Last resort: the corners of the destination square.
+        [
+          [22, -22],
+          [-22, -22],
+          [22, 22],
+          [-22, 22],
+        ].forEach(([dx, dy], k) => spots.push({ x: b.x + dx!, y: b.y + dy!, cost: 80 + k }));
+      }
+
+      let best: { x: number; y: number; cost: number } | null = null;
+      for (const spot of spots) {
+        const { x, y } = spot;
+        const inside = x - half >= 2 && x + half <= WIDTH - 2 && y - 11 >= 2 && y + 11 <= HEIGHT - 2;
+        const free = placed.every(
+          (p) => Math.abs(p.x - x) >= p.half + half + 1 || Math.abs(p.y - y) >= 23,
+        );
+        if (!inside || !free) continue;
+        let cost = spot.cost;
+        if (occupied.some((p) => Math.hypot(p.x - x, p.y - y) < p.r + 8)) cost += 14;
+        // Sitting on another arrow is worse than merely being near one; both lose to
+        // moving a step back along the label's own shaft.
+        const nearest = Math.min(
+          Infinity,
+          ...shafts.filter((_, j) => j !== index).map((s) => toShaft(x, y, s)),
+        );
+        if (nearest < 13) cost += 20;
+        else if (nearest < 26) cost += 8;
+        if (!best || cost < best.cost) best = { x, y, cost };
+      }
+      const { x, y } = best ?? spots[0]!;
       placed.push({ x, y, half });
       out.push(`<g class="bd-arrow-badge bd-arrow-badge-${arrow.tone}">
-        <rect x="${x - half}" y="${y - 11}" width="${half * 2}" height="22" rx="11"/>
-        <text x="${x}" y="${y}">${arrow.label}</text>
+        <rect x="${(x - half).toFixed(1)}" y="${(y - 11).toFixed(1)}" width="${half * 2}" height="22" rx="11"/>
+        <text x="${x.toFixed(1)}" y="${y.toFixed(1)}">${arrow.label}</text>
       </g>`);
-    }
+    });
     return out.join('');
   }
 }
