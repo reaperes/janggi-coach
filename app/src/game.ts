@@ -242,6 +242,33 @@ export class Game {
   }
 
   /**
+   * Plays the given moves from the current position, calls `read` on the result, and takes
+   * the moves back. The move history is left alone, so `read` should only look at the
+   * board (pieces, turn, legal moves, check). Returns null when a move is not legal.
+   */
+  peek<T>(ucis: string[], read: (game: Game) => T): T | null {
+    let played = 0;
+    try {
+      for (const uci of ucis) {
+        this.invalidate();
+        if (!this.legalMoves().some((m) => m.uci === uci)) return null;
+        this.board.push(uci);
+        played += 1;
+      }
+      this.invalidate();
+      return read(this);
+    } finally {
+      for (let i = played; i > 0; i -= 1) this.board.pop();
+      this.invalidate();
+    }
+  }
+
+  /** True when the position on the board has no continuation (mate, or ended by rule). */
+  get isOver(): boolean {
+    return this.legalMoves().length === 0 || this.board.isGameOver();
+  }
+
+  /**
    * Follows a line from the current position and reports how many of its moves are
    * legal and whether the game is over where it ends (so there is nothing left to read).
    */

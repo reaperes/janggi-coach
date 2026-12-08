@@ -306,6 +306,53 @@ select:focus-visible {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+/* Why a hint is recommended */
+.hint-why {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 8px 0 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fffaf2;
+  border: 1px solid var(--line);
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.hint-why li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.why-tag {
+  flex: none;
+  min-width: 46px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #8b98b8;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* Deliberately not the green and red used for the two sides. */
+.why-good .why-tag {
+  background: var(--accent);
+}
+
+.why-bad .why-tag {
+  background: #b45309;
+}
+
+.hint-why-pending {
+  margin: 8px 0 2px;
+  font-size: 12px;
+}
+
 .hint-steps {
   display: flex;
   flex-wrap: wrap;

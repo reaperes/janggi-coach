@@ -1,6 +1,7 @@
 import './style.css';
 import { BoardRenderer, sideColorClass, type Arrow } from './board';
 import { Engine, type Candidate } from './engine';
+import { explainCandidate, type Insight } from './explain';
 import { setupEditor } from './editor';
 import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
@@ -117,6 +118,15 @@ let hintCached = false;
 /** True while short hint lines are being continued with extra searches. */
 let extending = false;
 
+/**
+ * Explanations of hint candidates (see explain.ts), worked out for the selected candidate
+ * only and kept for the page session like the hints themselves.
+ */
+const explanations = new Map<string, Insight[]>();
+/** Key of the explanation being worked out, if any. */
+let explainingKey: string | null = null;
+let explainToken = 0;
+
 interface CachedHint {
   movetimeMs: number;
   candidates: Candidate[];
@@ -130,6 +140,48 @@ const HINT_CACHE_LIMIT = 300;
 
 function hintCacheKey(): string {
   return `${game.initialFen}|${game.uciMoves.join(' ')}`;
+}
+
+/** An explanation belongs to one move and the line the engine expects after it. */
+function explanationKey(cand: Candidate): string {
+  return `${hintCacheKey()}|${cand.pv.slice(0, 8).join(' ')}`;
+}
+
+/** Starts working out why the selected candidate is recommended, unless already known. */
+function explainSelected(): void {
+  const cand = hint.find((c) => c.rank === selectedHint);
+  const best = hint.find((c) => c.rank === 1) ?? cand;
+  if (!cand || !best || thinking || !engine.ready) return;
+  const key = explanationKey(cand);
+  if (explainingKey === key) return;
+  if (explanations.has(key)) {
+    // Already worked out: just show it under the newly selected candidate.
+    renderHints();
+    return;
+  }
+  const token = ++explainToken;
+  const forHint = hintToken;
+  const alive = () => token === explainToken && forHint === hintToken;
+  explainingKey = key;
+  renderHints();
+  explainCandidate(game, engine, cand, best, alive)
+    .then((insights) => {
+      if (!alive()) return;
+      explainingKey = null;
+      if (insights) {
+        explanations.set(key, insights);
+        if (explanations.size > HINT_CACHE_LIMIT * 3) {
+          const oldest = explanations.keys().next().value;
+          if (oldest !== undefined) explanations.delete(oldest);
+        }
+      }
+      renderHints();
+    })
+    .catch(() => {
+      if (!alive()) return;
+      explainingKey = null;
+      renderHints();
+    });
 }
 
 function storeHint(key: string, entry: CachedHint): void {
@@ -228,6 +280,8 @@ function clearHint(): void {
   hintCached = false;
   extending = false;
   selectedHint = null;
+  explainToken += 1;
+  explainingKey = null;
   engine.stop();
 }
 
@@ -484,6 +538,7 @@ async function requestHint(): Promise<void> {
     const best = hint.find((cand) => cand.rank === 1);
     if (best) setEvaluation(best, turn);
     render();
+    explainSelected();
     return;
   }
 
@@ -518,6 +573,7 @@ async function requestHint(): Promise<void> {
   thinking = false;
   extending = false;
   render();
+  explainSelected();
 }
 
 /**
@@ -682,6 +738,7 @@ function renderHints(): void {
       if (selectedHint === rank) return;
       selectedHint = rank;
       renderHintFocus();
+      explainSelected();
     };
     item.addEventListener('click', select);
     item.addEventListener('keydown', (ev) => {
@@ -704,7 +761,24 @@ function renderHints(): void {
       step.append(el('span', 'hint-step-no', String(i + 1)), el('span', '', text));
       steps.append(step);
     });
-    item.append(head, steps);
+    item.append(head);
+    // Why this move: shown for the selected candidate, once it has been worked out.
+    if (rank === selectedHint) {
+      const key = explanationKey(cand);
+      const insights = explanations.get(key);
+      if (insights) {
+        const why = el('ul', 'hint-why');
+        for (const insight of insights) {
+          const row = el('li', `why-${insight.tone}`);
+          row.append(el('span', 'why-tag', insight.tag), el('span', 'why-text', insight.text));
+          why.append(row);
+        }
+        item.append(why);
+      } else if (explainingKey === key) {
+        item.append(el('p', 'hint-why-pending muted', '해설을 준비하는 중…'));
+      }
+    }
+    item.append(steps);
     els.hintList.append(item);
     if (refocus === item.dataset.rank) item.focus();
   }
