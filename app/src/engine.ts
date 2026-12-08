@@ -1,3 +1,4 @@
+import { parseEvalTrace, type EvalTrace } from './evaltrace';
 import { VARIANT } from './game';
 
 // Must match NNUE_FILE in scripts/setup-engine.mjs.
@@ -143,6 +144,41 @@ export class Engine {
   /** Stops the search in flight. */
   stop(): void {
     if (this.sf && this.searching) this.sf.postMessage('stop');
+  }
+
+  /**
+   * Asks the engine for its static evaluation breakdown of a position (the `eval`
+   * command). Waits its turn behind any search in progress rather than interrupting it.
+   */
+  evalTrace(fen: string, moves: string[]): Promise<EvalTrace | null> {
+    const sf = this.sf;
+    if (!sf) return Promise.reject(new Error('엔진이 아직 준비되지 않았습니다.'));
+    const run = this.running.then(
+      () =>
+        new Promise<EvalTrace | null>((resolve) => {
+          const lines: string[] = [];
+          const finish = (trace: EvalTrace | null) => {
+            window.clearTimeout(timer);
+            sf.removeMessageListener(listener);
+            resolve(trace);
+          };
+          const listener = (chunk: string) => {
+            for (const line of chunk.split('\n')) {
+              lines.push(line);
+              // Printed last, with or without a breakdown before it.
+              if (line.startsWith('Final evaluation')) finish(parseEvalTrace(lines));
+            }
+          };
+          // Never leave the queue stuck if the output changes shape.
+          const timer = window.setTimeout(() => finish(null), 3000);
+          sf.addMessageListener(listener);
+          const moveList = moves.length ? ` moves ${moves.join(' ')}` : '';
+          sf.postMessage(`position fen ${fen}${moveList}`);
+          sf.postMessage('eval');
+        }),
+    );
+    this.running = run.catch(() => undefined);
+    return run;
   }
 
   analyze(fen: string, moves: string[], opts: AnalyzeOptions): Promise<Analysis> {

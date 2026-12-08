@@ -1,6 +1,7 @@
 import type { Candidate, Engine } from './engine';
+import type { EvalTerm, EvalTrace } from './evaltrace';
 import type { Game } from './game';
-import { describeMove, isPass } from './notation';
+import { describeMove, isPass, koreanCoord, parseUci, squareKey } from './notation';
 import { PIECE_NAME, PIECE_POINT, type Piece, type Side } from './types';
 
 /**
@@ -360,15 +361,150 @@ export async function explainCandidate(
   }
 
   if (!tactical) {
+    // No material reason: say what the move changes in the engine's own evaluation.
+    const changes = isPassMove ? [] : await positionalChanges(probe, cand.move, side);
+    if (!alive()) return null;
+    const lead = isPassMove ? '한수쉼입니다. ' : '';
     insights.push({
       tag: '형세',
-      text: isPassMove
-        ? '한수쉼입니다. 당장 기물을 따거나 잃는 수순은 없습니다.'
-        : cand.rank === best.rank
-          ? '당장 기물을 따거나 잃는 수순은 없습니다. 엔진이 형세상 가장 좋다고 본 수입니다.'
-          : '당장 기물을 따거나 잃는 수순은 없습니다.',
+      text:
+        changes.length > 0
+          ? `${lead}당장 기물을 따거나 잃는 수순은 없습니다. 엔진의 평가 항목으로 보면 이 수로 달라지는 점은 다음과 같습니다.`
+          : `${lead}당장 기물을 따거나 잃는 수순은 없고, 평가 항목에도 뚜렷한 변화는 없습니다.${
+              cand.rank === best.rank ? ' 여러 요소를 조금씩 낫게 하는 수로 평가됩니다.' : ''
+            }`,
       tone: 'neutral',
     });
+    insights.push(...changes);
   }
   return insights;
+}
+
+/** Smallest change in an evaluation term, or in a piece's value, worth pointing out. */
+const TERM_MIN = 0.1;
+const TERM_MIN_BAD = 0.25;
+const VALUE_MIN = 0.6;
+
+/** Wording for each evaluation term getting better or worse, for the mover and the opponent. */
+const TERM_TEXT: Record<EvalTerm, { tag: string; own: [string, string]; opp: [string, string] }> = {
+  mobility: {
+    tag: '기동성',
+    own: ['내 기물이 움직일 자리가 늘어납니다', '내 기물이 움직일 자리는 줄어듭니다'],
+    opp: ['상대 기물이 움직일 자리가 줄어듭니다', '상대 기물이 움직일 자리는 늘어납니다'],
+  },
+  kingSafety: {
+    tag: '궁 안전',
+    own: ['내 궁이 더 안전해집니다', '내 궁은 덜 안전해집니다'],
+    opp: ['상대 궁이 더 위험해집니다', '상대 궁은 더 안전해집니다'],
+  },
+  threats: {
+    tag: '압박',
+    own: ['상대 기물을 겨누는 압박이 커집니다', '상대 기물을 겨누는 압박은 줄어듭니다'],
+    opp: ['상대가 내 기물을 겨누는 압박이 줄어듭니다', '상대가 내 기물을 겨누는 압박은 커집니다'],
+  },
+  space: {
+    tag: '공간',
+    own: ['내 진영이 차지하는 공간이 넓어집니다', '내 진영이 차지하는 공간은 좁아집니다'],
+    opp: ['상대가 차지하는 공간이 좁아집니다', '상대가 차지하는 공간은 넓어집니다'],
+  },
+};
+
+const signed = (value: number) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(2)}`;
+
+/**
+ * Compares the engine's evaluation breakdown with and without the move and reports the
+ * parts that moved the most: the classical terms (mobility, king safety, threats, space)
+ * and what the NNUE network thinks individual pieces are worth.
+ *
+ * These describe what the move changes, not a proven reason for choosing it.
+ */
+async function positionalChanges(probe: Probe, move: string, side: Side): Promise<Insight[]> {
+  const { game, engine } = probe;
+  // The baseline is the position after a pass, not the position before the move. Both
+  // then have the opponent to move, which matters: several parts of the evaluation
+  // (mobility, and the network's piece values even more) depend on whose turn it is, and
+  // comparing across a change of turn reports that difference instead of the move's.
+  const pass = game.passMove();
+  if (!pass) return [];
+  let before: EvalTrace | null;
+  let after: EvalTrace | null;
+  try {
+    before = await engine.evalTrace(probe.fen, [...probe.played, pass.uci]);
+    after = await engine.evalTrace(probe.fen, [...probe.played, move]);
+  } catch {
+    return [];
+  }
+  if (!before || !after) return [];
+  const foe = other(side);
+
+  // Each term for each side, scored so that positive is good for the mover.
+  const shifts: { term: EvalTerm; whose: 'own' | 'opp'; gain: number }[] = [];
+  for (const term of Object.keys(TERM_TEXT) as EvalTerm[]) {
+    const a = before.terms[term];
+    const b = after.terms[term];
+    if (!a || !b) continue;
+    shifts.push({ term, whose: 'own', gain: b[side] - a[side] });
+    shifts.push({ term, whose: 'opp', gain: -(b[foe] - a[foe]) });
+  }
+  const out: Insight[] = [];
+  const better = shifts.filter((s) => s.gain >= TERM_MIN).sort((x, y) => y.gain - x.gain);
+  for (const s of better.slice(0, 2)) {
+    out.push({
+      tag: TERM_TEXT[s.term].tag,
+      text: `${TERM_TEXT[s.term][s.whose][0]} (${signed(s.gain)}).`,
+      tone: 'good',
+    });
+  }
+  const worst = shifts.filter((s) => s.gain <= -TERM_MIN_BAD).sort((x, y) => x.gain - y.gain)[0];
+  if (worst) {
+    out.push({
+      tag: TERM_TEXT[worst.term].tag,
+      text: `대신 ${TERM_TEXT[worst.term][worst.whose][1]} (${signed(worst.gain)}).`,
+      tone: 'bad',
+    });
+  }
+
+  // Piece values from the network. The engine prints them from Cho's side, so flip the
+  // sign for Han's pieces to get "how much this piece is worth to its owner".
+  const parsed = parseUci(move);
+  const pieces = game.pieces();
+  const worth = (trace: EvalTrace, key: string, owner: Side) => {
+    const value = trace.pieceValues.get(key);
+    return value === undefined ? null : owner === 'cho' ? value : -value;
+  };
+  if (parsed) {
+    const mover = game.pieceAt(parsed.from);
+    const was = mover ? worth(before, squareKey(parsed.from), side) : null;
+    const now = mover ? worth(after, squareKey(parsed.to), side) : null;
+    if (mover && was !== null && now !== null && Math.abs(now - was) >= VALUE_MIN) {
+      const name = PIECE_NAME[mover.side][mover.kind];
+      out.push({
+        tag: '기물 가치',
+        text: `신경망이 보는 움직인 ${name}의 가치가 ${now > was ? '올라갑니다' : '내려갑니다'} (${was.toFixed(1)} → ${now.toFixed(1)}).`,
+        tone: now > was ? 'good' : 'bad',
+      });
+    }
+    // The other piece whose value shifts most in the mover's favour.
+    let top: { text: string; gain: number } | null = null;
+    for (const [key, piece] of pieces) {
+      if (piece.kind === 'k' || key === squareKey(parsed.from) || key === squareKey(parsed.to)) continue;
+      const a = worth(before, key, piece.side);
+      const b = worth(after, key, piece.side);
+      if (a === null || b === null) continue;
+      const gain = piece.side === side ? b - a : a - b;
+      if (gain < VALUE_MIN || (top && gain <= top.gain)) continue;
+      const [file, rank] = key.split(',').map(Number);
+      const where = koreanCoord({ file: file!, rank: rank! });
+      const name = PIECE_NAME[piece.side][piece.kind];
+      top = {
+        gain,
+        text:
+          piece.side === side
+            ? `신경망이 보는 내 ${name}(${where})의 가치가 올라갑니다 (${a.toFixed(1)} → ${b.toFixed(1)}).`
+            : `신경망이 보는 상대 ${name}(${where})의 가치가 내려갑니다 (${a.toFixed(1)} → ${b.toFixed(1)}).`,
+      };
+    }
+    if (top) out.push({ tag: '기물 가치', text: top.text, tone: 'good' });
+  }
+  return out;
 }
