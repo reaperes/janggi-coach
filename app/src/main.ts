@@ -142,16 +142,15 @@ function hintCacheKey(): string {
   return `${game.initialFen}|${game.uciMoves.join(' ')}`;
 }
 
-/** An explanation belongs to one move and the line the engine expects after it. */
+/** An explanation belongs to one move in one position. */
 function explanationKey(cand: Candidate): string {
-  return `${hintCacheKey()}|${cand.pv.slice(0, 8).join(' ')}`;
+  return `${hintCacheKey()}|${cand.move}`;
 }
 
 /** Starts working out why the selected candidate is recommended, unless already known. */
 function explainSelected(): void {
   const cand = hint.find((c) => c.rank === selectedHint);
-  const best = hint.find((c) => c.rank === 1) ?? cand;
-  if (!cand || !best || thinking || !engine.ready) return;
+  if (!cand || thinking || !engine.ready) return;
   const key = explanationKey(cand);
   if (explainingKey === key) return;
   if (explanations.has(key)) {
@@ -164,7 +163,7 @@ function explainSelected(): void {
   const alive = () => token === explainToken && forHint === hintToken;
   explainingKey = key;
   renderHints();
-  explainCandidate(game, engine, cand, best, alive)
+  explainCandidate(game, engine, cand, alive)
     .then((insights) => {
       if (!alive()) return;
       explainingKey = null;

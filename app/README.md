@@ -4,7 +4,7 @@ A Janggi (Korean chess) practice and coaching app that runs entirely in the brow
 
 - **Solo play**: one person plays both Cho and Han in turn. Click a piece to see where it can go.
 - **Hints**: Fairy-Stockfish (WASM, NNUE) reads the current position and lists three candidate moves. The selected candidate's expected line is drawn on the board up to 14 moves ahead. Finished hint searches are cached in memory, so asking again in the same position is instant (a reload clears the cache).
-- **Why a move is recommended**: the selected hint comes with a short explanation built from checks a player can verify: what the expected line wins or loses, what the move threatens (found by letting the opponent pass and asking the engine again), and what it prevents (found by passing instead of playing it). A move with no material reason gets a positional note instead: the engine's static evaluation is compared with and without the move (against a pass, so the side to move is the same), and the terms that shift most are reported - mobility, king safety, threats and space from the classical evaluation, and the value the NNUE network puts on individual pieces. These say what the move changes, not why the engine chose it.
+- **What a hinted move changes**: the selected hint comes with a short note built from the engine's own evaluation breakdown (its `eval` command). The position with the move is compared against the position after a pass, so the side to move is the same in both, and the parts that shift most are listed: material balance, mobility, king safety, threats and space from the classical evaluation, and the value the NNUE network puts on individual pieces. These say what the move changes, not why the engine chose it.
 - **Evaluation bar**: every position is evaluated in the background and shown as a Cho/Han bar with the engine's score.
 - **Import from a screenshot**: pick, paste, or drop a screenshot of a game and the position is read in the browser (board and grid detection, colour segmentation, glyph template matching - no server or AI API). The result opens in an editor next to the screenshot so it can be corrected before play starts. Recognition is tuned to one specific app's board and piece design. The same editor can set up any position by hand.
 - **Telegram integration (optional)**: with the relay in `../integrations/telegram-relay` running, a screenshot posted to a Telegram chat opens the import dialog automatically. Tick "텔레그램 연동" in the import card to connect.
@@ -29,7 +29,7 @@ pnpm build && pnpm preview   # check the static build
 | --- | --- |
 | `src/game.ts` | Rules through ffish-es6 (legal moves, check, game end, setup FEN) |
 | `src/engine.ts` | Fairy-Stockfish WASM loading, NNUE, UCI search (MultiPV) |
-| `src/explain.ts` | Explanations for hint candidates (line, threat, defence) |
+| `src/explain.ts` | Notes on what a hinted move changes in the evaluation |
 | `src/evaltrace.ts` | Parser for the engine's `eval` breakdown |
 | `src/board.ts` | SVG board rendering and click handling |
 | `src/vision.ts` | Screenshot recognition: board, grid, pieces, orientation, last-move glow |
