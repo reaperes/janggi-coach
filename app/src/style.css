@@ -969,3 +969,140 @@ body.dropping::after {
 .fx-spark-pale {
   fill: #fff1c1;
 }
+
+/* Menu */
+.menu {
+  display: flex;
+  gap: 8px;
+  max-width: 1092px;
+  margin: 0 auto;
+  padding: 20px 24px 0;
+}
+
+.menu-item {
+  padding: 10px 20px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  border-color: #cdbb9d;
+}
+
+.menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.menu-on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+
+/* Mate puzzles */
+.puzzle-mode .free-only,
+body:not(.puzzle-mode) .puzzle-only {
+  display: none;
+}
+
+.puzzle-mode .puzzle-card {
+  border-color: #cdbb9d;
+  box-shadow: 0 4px 14px rgb(60 36 8 / 10%);
+}
+
+.puzzle-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.puzzle-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.puzzle-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px;
+}
+
+.puzzle-mark {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.puzzle-solved {
+  color: var(--cho);
+}
+
+.btn-on .puzzle-mark {
+  color: inherit;
+}
+
+.puzzle-goal {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+}
+
+/* One stone per move the puzzle allows; spent ones are filled. */
+.pips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pip {
+  width: 18px;
+  height: 18px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  background: #fff;
+  transition: background 0.2s;
+}
+
+.pip-used {
+  background: currentColor;
+}
+
+.pips-small {
+  gap: 3px;
+  justify-content: center;
+}
+
+.pips-small .pip {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+}
+
+.puzzle-message {
+  min-height: 3.2em;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f6eedf;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.puzzle-ok {
+  background: #e4f3ea;
+  color: #12592f;
+}
+
+.puzzle-error {
+  background: #fbe6e3;
+  color: #9c241c;
+}

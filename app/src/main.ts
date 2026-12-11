@@ -5,6 +5,7 @@ import { explainCandidate, type Insight } from './explain';
 import { setupEditor } from './editor';
 import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
+import { loadSolved, markSolved, onSolution, PUZZLES, type Puzzle } from './puzzles';
 import { connectRelay, DEFAULT_RELAY_URL, normalizeRelayUrl, type RelayStatus } from './relay';
 import { recognizeScreenshot } from './vision';
 import {
@@ -34,6 +35,12 @@ const EVAL_MOVETIME_MS = 800;
 const EVAL_BAR_SCALE = 300;
 /** Thinking time per computer move. The engine always plays at full strength. */
 const COMPUTER_MOVETIME_MS = 1000;
+/** Longest search for the defender's reply or a hint in a puzzle. */
+const PUZZLE_JUDGE_MS = 1500;
+/** Longest search for the answer line of a puzzle. */
+const PUZZLE_ANSWER_MS = 4000;
+/** Shortest pause before the defender's reply. */
+const PUZZLE_REPLY_DELAY_MS = 650;
 
 function $<T extends Element>(selector: string): T {
   const el = document.querySelector<T>(selector);
@@ -68,6 +75,10 @@ const els = {
   relayUrl: $<HTMLInputElement>('#relay-url'),
   relayStatus: $<HTMLParagraphElement>('#relay-status'),
   editBtn: $<HTMLButtonElement>('#edit-btn'),
+  menuPlay: $<HTMLButtonElement>('#menu-play'),
+  menuPuzzle: $<HTMLButtonElement>('#menu-puzzle'),
+  puzzleTitle: $<HTMLHeadingElement>('#puzzle-title'),
+  puzzleBody: $<HTMLDivElement>('#puzzle-body'),
 };
 
 interface Saved {
@@ -216,6 +227,78 @@ let computerSide: Side | null = null;
 let computerThinking = false;
 let computerToken = 0;
 
+type PuzzleTone = 'muted' | 'ok' | 'error';
+
+/**
+ * A mate puzzle in progress (see puzzles.ts). The user plays Han and the defence answers
+ * by itself; the free-play tools are hidden until the puzzle is closed.
+ */
+interface PuzzleSession {
+  puzzle: Puzzle;
+  /** play: waiting for the user. busy: checking a move, replying or replaying. done: finished. */
+  phase: 'play' | 'busy' | 'done';
+  message: { text: string; tone: PuzzleTone };
+  /** True once the answer has been played out; solving it afterwards does not count. */
+  revealed: boolean;
+  /** The winning line from the position on the board while the answer is shown. */
+  answer: string[] | null;
+}
+let session: PuzzleSession | null = null;
+/** The free-play game set aside while a puzzle is open. */
+let stash: Saved | null = null;
+/** Bumped whenever the puzzle position is replaced, so pending steps for the old one stop. */
+let puzzleToken = 0;
+let solvedPuzzles = new Set<string>();
+
+/** The side the user plays in a puzzle: whoever is to move in its start position. */
+const puzzleSide = (puzzle: Puzzle): Side => fenTurn(puzzle.fen);
+const PUZZLE_PROMPT = { text: '주어진 수 안에 외통을 만들어 보세요.', tone: 'muted' as PuzzleTone };
+
+/**
+ * The menu lives in the query string: `?menu=puzzle&puzzle=<id>` for a puzzle, nothing for
+ * free play. A reload or a shared link therefore opens the same menu.
+ */
+function menuUrl(): string {
+  const url = new URL(window.location.href);
+  if (session) {
+    url.searchParams.set('menu', 'puzzle');
+    url.searchParams.set('puzzle', session.puzzle.id);
+  } else {
+    url.searchParams.delete('menu');
+    url.searchParams.delete('puzzle');
+  }
+  return url.pathname + url.search + url.hash;
+}
+
+/** False until the address has been read at startup, so the first renders do not rewrite it. */
+let menuReady = false;
+
+/** Writes the menu on screen to the address bar. Changing menus adds a history entry. */
+function syncMenuUrl(): void {
+  if (!menuReady) return;
+  const next = menuUrl();
+  const current = window.location.pathname + window.location.search + window.location.hash;
+  if (next === current) return;
+  const wasPuzzle = new URLSearchParams(window.location.search).get('menu') === 'puzzle';
+  if (wasPuzzle === (session !== null)) window.history.replaceState(null, '', next);
+  else window.history.pushState(null, '', next);
+}
+
+/** The puzzle the address asks for, or null for free play. */
+function urlPuzzle(): Puzzle | null {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('menu') !== 'puzzle') return null;
+  const id = params.get('puzzle');
+  return PUZZLES.find((p) => p.id === id) ?? PUZZLES.find((p) => !solvedPuzzles.has(p.id)) ?? PUZZLES[0] ?? null;
+}
+
+/** Shows the menu the address asks for (at startup and on back/forward). */
+function applyMenuUrl(): void {
+  const puzzle = urlPuzzle();
+  if (!puzzle) closePuzzle();
+  else if (session?.puzzle !== puzzle) openPuzzle(puzzle);
+}
+
 const renderer = new BoardRenderer(els.board, onSquareClick);
 
 /** The engine scores from the side to move; store it from Cho's side so the sign is stable. */
@@ -233,7 +316,7 @@ function cancelBackgroundEval(): void {
 /** Evaluates the current position in the background, shortly after it settles. */
 function scheduleEval(): void {
   cancelBackgroundEval();
-  if (!engine.ready || game.outcome().over) return;
+  if (session || !engine.ready || game.outcome().over) return;
   // Keep showing the last value (dimmed) instead of snapping the bar back to the middle.
   evalPending = true;
   const token = evalToken;
@@ -256,17 +339,22 @@ function scheduleEval(): void {
   }, 200);
 }
 
+function snapshot(): Saved {
+  return {
+    cho: game.choSetup,
+    han: game.hanSetup,
+    moves: [...game.uciMoves, ...future],
+    ply: game.history.length,
+    flipped,
+    fen: game.customFen ?? undefined,
+  };
+}
+
 function save(): void {
+  // A puzzle is never stored; a reload comes back to the free-play game.
+  if (session) return;
   try {
-    const data: Saved = {
-      cho: game.choSetup,
-      han: game.hanSetup,
-      moves: [...game.uciMoves, ...future],
-      ply: game.history.length,
-      flipped,
-      fen: game.customFen ?? undefined,
-    };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot()));
   } catch {
     // Carry on without saving when storage is unavailable.
   }
@@ -434,8 +522,18 @@ function playMove(uci: string): void {
 
 /** Steps back or forward through the game without deleting any moves. */
 function goTo(ply: number): void {
+  if (session) {
+    puzzleGoTo(ply);
+    return;
+  }
+  if (!moveTo(ply)) return;
+  afterPositionChange(false);
+}
+
+/** Moves the board to `ply`, keeping the moves ahead in `future`. False when already there. */
+function moveTo(ply: number): boolean {
   const target = Math.max(0, Math.min(ply, game.history.length + future.length));
-  if (target === game.history.length) return;
+  if (target === game.history.length) return false;
   while (game.history.length > target) {
     future.unshift(game.history[game.history.length - 1]!.move.uci);
     game.undo();
@@ -445,7 +543,7 @@ function goTo(ply: number): void {
     if (next === undefined || !game.play(next)) break;
     future.shift();
   }
-  afterPositionChange(false);
+  return true;
 }
 
 /** Clicks landing on the same piece count as one gesture while they come this close together. */
@@ -484,6 +582,7 @@ function noteGesture(sq: Square): void {
 function onSquareClick(sq: Square): void {
   noteGesture(sq);
   if (game.outcome().over || computerThinking) return;
+  if (session && session.phase !== 'play') return;
   if (selected) {
     const from = selected;
     if (sameSquare(from, sq)) {
@@ -495,7 +594,8 @@ function onSquareClick(sq: Square): void {
       .legalMoves()
       .find((m) => !isPass(m) && sameSquare(m.from, from) && sameSquare(m.to, sq));
     if (move) {
-      playMove(move.uci);
+      if (session) void puzzleMove(move.uci);
+      else playMove(move.uci);
       return;
     }
   }
@@ -511,11 +611,329 @@ function startNewGame(
   ply = moves.length,
   customFen: string | null = null,
 ): void {
+  // Any new game replaces an open puzzle, including one started by an import.
+  session = null;
+  stash = null;
+  puzzleToken += 1;
   game?.dispose();
   game = new Game(cho, han, moves, customFen);
   future = [];
   afterPositionChange();
   goTo(ply);
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+function resetPuzzleBoard(puzzle: Puzzle): void {
+  puzzleToken += 1;
+  game.dispose();
+  game = new Game('mssm', 'mssm', [], puzzle.fen);
+  future = [];
+  selected = null;
+}
+
+function openPuzzle(puzzle: Puzzle): void {
+  if (!session) stash = snapshot();
+  computerSide = null;
+  computerToken += 1;
+  computerThinking = false;
+  clearHint();
+  cancelBackgroundEval();
+  session = {
+    puzzle,
+    phase: 'play',
+    message: PUZZLE_PROMPT,
+    revealed: false,
+    answer: null,
+  };
+  // The side the user plays sits at the bottom.
+  flipped = puzzleSide(puzzle) === 'han';
+  resetPuzzleBoard(puzzle);
+  render();
+}
+
+function retryPuzzle(): void {
+  if (!session) return;
+  engine.stop();
+  session.phase = 'play';
+  session.message = PUZZLE_PROMPT;
+  session.answer = null;
+  resetPuzzleBoard(session.puzzle);
+  render();
+}
+
+/** Closes the puzzle and puts the free-play game back. */
+function closePuzzle(): void {
+  if (!session) return;
+  const back = stash;
+  engine.stop();
+  if (back) {
+    flipped = back.flipped;
+    startNewGame(back.cho, back.han, back.moves, back.ply, back.fen ?? null);
+  } else {
+    startNewGame('mssm', 'mssm');
+  }
+  syncSetupPickers();
+}
+
+/**
+ * Searches the puzzle position and stops as soon as the result is good enough (by default
+ * any forced mate); otherwise the search runs for the whole time allowed.
+ */
+async function puzzleSearch(
+  movetimeMs: number,
+  enough: (cand: Candidate) => boolean = (cand) => cand.score.type === 'mate',
+): Promise<Candidate | null> {
+  let latest: Candidate | null = null;
+  const result = await engine.analyze(game.initialFen, game.uciMoves, {
+    movetimeMs,
+    multiPv: 1,
+    onUpdate: (candidates) => {
+      latest = candidates[0] ?? latest;
+      if (latest && enough(latest)) engine.stop();
+    },
+  });
+  return result.candidates[0] ?? latest;
+}
+
+const isCheckmate = () => game.inCheck() && game.legalMoves().length === 0;
+
+/** Moves the user has made in the puzzle position on the board. */
+const puzzleMovesUsed = () => Math.ceil(game.history.length / 2);
+
+const PUZZLE_MATED = '거꾸로 외통을 당했습니다.';
+const PUZZLE_FAILED = '주어진 수 안에 외통을 만들지 못했습니다.';
+
+/**
+ * Plays the user's move in a puzzle and lets the engine answer it. Nothing is said about
+ * whether the move was right: the user simply has `mateIn` moves to deliver the mate.
+ */
+async function puzzleMove(uci: string): Promise<void> {
+  const s = session;
+  if (!s || s.phase !== 'play' || !game.play(uci)) return;
+  const token = puzzleToken;
+  // A new move replaces whatever was ahead of this position.
+  future = [];
+  s.phase = 'busy';
+  s.answer = null;
+  selected = null;
+
+  if (isCheckmate()) {
+    s.phase = 'done';
+    if (!s.revealed) {
+      markSolved(s.puzzle.id);
+      solvedPuzzles = loadSolved();
+    }
+    s.message = { text: '외통입니다! 문제를 풀었습니다.', tone: 'ok' };
+    render();
+    return;
+  }
+  if (game.outcome().over || puzzleMovesUsed() >= s.puzzle.mateIn) {
+    s.phase = 'done';
+    s.message = { text: PUZZLE_FAILED, tone: 'error' };
+    render();
+    return;
+  }
+
+  const defender = puzzleSide(s.puzzle) === 'han' ? '초' : '한';
+  s.message = { text: `${defender} 차례입니다…`, tone: 'muted' };
+  render();
+  let reply: string | null;
+  if (engine.ready) {
+    const [cand] = await Promise.all([puzzleSearch(PUZZLE_JUDGE_MS), sleep(PUZZLE_REPLY_DELAY_MS)]);
+    if (token !== puzzleToken) return;
+    reply = cand?.move ?? null;
+  } else {
+    // Without the engine only the printed line can be followed, with its printed replies.
+    const moves = game.uciMoves;
+    reply = onSolution(s.puzzle, moves) ? (s.puzzle.solution[moves.length] ?? null) : null;
+    await sleep(PUZZLE_REPLY_DELAY_MS);
+    if (token !== puzzleToken) return;
+    if (!reply) {
+      game.undo();
+      s.phase = 'play';
+      s.message = { text: '엔진이 준비되면 이 수를 둘 수 있습니다. 잠시 뒤에 다시 두어 주세요.', tone: 'error' };
+      render();
+      return;
+    }
+  }
+  if (reply) game.play(reply);
+  if (game.outcome().over) {
+    s.phase = 'done';
+    s.message = { text: isCheckmate() ? PUZZLE_MATED : PUZZLE_FAILED, tone: 'error' };
+  } else {
+    s.phase = 'play';
+    s.message = { text: '이어서 두세요.', tone: 'muted' };
+  }
+  render();
+}
+
+/**
+ * Steps through the moves of a puzzle like the move list of a game, but only stops where
+ * the user is to move (or at the very end), since the defence is not the user's to play.
+ */
+function puzzleGoTo(ply: number): void {
+  const s = session;
+  if (!s || s.phase === 'busy') return;
+  const here = game.history.length;
+  const total = here + future.length;
+  let target = Math.max(0, Math.min(ply, total));
+  // The user moves on even plies; round away from the current position.
+  if (target % 2 === 1 && target !== total) target += target > here ? 1 : -1;
+  if (!moveTo(target)) return;
+  s.answer = null;
+  selected = null;
+  if (isCheckmate() && game.turn !== puzzleSide(s.puzzle)) {
+    s.phase = 'done';
+    s.message = { text: '외통으로 끝난 국면입니다.', tone: 'ok' };
+  } else if (game.outcome().over || game.turn !== puzzleSide(s.puzzle)) {
+    s.phase = 'done';
+    s.message = { text: isCheckmate() ? PUZZLE_MATED : PUZZLE_FAILED, tone: 'error' };
+  } else {
+    s.phase = 'play';
+    s.message = game.history.length === 0 ? PUZZLE_PROMPT : { text: '이어서 두세요.', tone: 'muted' };
+  }
+  render();
+}
+
+/**
+ * Shows or hides the answer: the winning line from the position on the board, drawn as
+ * numbered arrows like the expected line of a hint in free play.
+ */
+async function togglePuzzleAnswer(): Promise<void> {
+  const s = session;
+  if (!s || s.phase !== 'play') return;
+  if (s.answer) {
+    s.answer = null;
+    s.message = { text: '이어서 두세요.', tone: 'muted' };
+    render();
+    return;
+  }
+  const token = puzzleToken;
+  const left = s.puzzle.mateIn - puzzleMovesUsed();
+  const moves = game.uciMoves;
+  let line: string[] | null = null;
+  if (engine.ready) {
+    s.phase = 'busy';
+    s.message = { text: '정답을 찾는 중…', tone: 'muted' };
+    render();
+    // Keep looking until the mate fits in the moves that are left.
+    const fits = (cand: Candidate) => cand.score.type === 'mate' && cand.score.value > 0 && cand.score.value <= left;
+    const cand = await puzzleSearch(PUZZLE_ANSWER_MS, fits);
+    if (token !== puzzleToken) return;
+    if (cand && fits(cand)) {
+      line = cand.pv;
+      // The engine often cuts a mating line short; read on from its end up to the mate.
+      for (let round = 0; round < 2 * left; round += 1) {
+        const status = game.lineStatus(line);
+        if (status.over || status.played < line.length) break;
+        const more = await engine.analyze(game.initialFen, [...moves, ...line], {
+          movetimeMs: EXTEND_MOVETIME_MS,
+          multiPv: 1,
+        });
+        if (token !== puzzleToken) return;
+        const tail = more.candidates[0]?.pv ?? (more.bestMove ? [more.bestMove] : []);
+        if (tail.length === 0) break;
+        line = [...line, ...tail];
+      }
+    }
+    s.phase = 'play';
+  } else if (onSolution(s.puzzle, moves)) {
+    // Without the engine only the printed line is known.
+    line = s.puzzle.solution.slice(moves.length);
+  }
+  if (line && line.length > 0) {
+    s.answer = line;
+    s.revealed = true;
+    selected = null;
+    s.message = { text: '화살표의 번호 순서가 정답 수순입니다.', tone: 'muted' };
+  } else {
+    s.message = {
+      text: engine.ready
+        ? '이 국면에서는 남은 수 안에 외통이 없습니다.'
+        : '엔진이 준비되면 정답을 볼 수 있습니다.',
+      tone: 'error',
+    };
+  }
+  render();
+}
+
+/**
+ * The moves a puzzle allows, drawn as one stone per move in the colour of the side the
+ * user plays; the ones already spent are filled in.
+ */
+function movePips(puzzle: Puzzle, used: number, className: string): HTMLElement {
+  const row = el('span', `${className} ${sideColorClass(puzzleSide(puzzle))}`);
+  row.setAttribute('role', 'img');
+  row.setAttribute('aria-label', `${puzzle.mateIn}수 가운데 ${used}수 사용`);
+  row.title = `${puzzle.mateIn}수 안에 외통`;
+  for (let i = 0; i < puzzle.mateIn; i += 1) row.append(el('span', i < used ? 'pip pip-used' : 'pip'));
+  return row;
+}
+
+function renderPuzzle(): void {
+  document.body.classList.toggle('puzzle-mode', session !== null);
+  syncMenuUrl();
+  for (const [item, on] of [[els.menuPlay, session === null], [els.menuPuzzle, session !== null]] as const) {
+    item.classList.toggle('menu-on', on);
+    item.setAttribute('aria-current', on ? 'page' : 'false');
+  }
+  const body = els.puzzleBody;
+  body.replaceChildren();
+  const s = session;
+  els.puzzleTitle.textContent = s ? `묘수풀이 ${s.puzzle.chapter}장 문제 ${s.puzzle.number}` : '박보 묘수풀이';
+
+  const picker = el('div', 'puzzle-picker');
+  for (const puzzle of PUZZLES) {
+    const solved = solvedPuzzles.has(puzzle.id);
+    const chip = el('button', `btn puzzle-chip${s?.puzzle.id === puzzle.id ? ' btn-on' : ''}`);
+    chip.type = 'button';
+    chip.append(
+      el('span', '', `${puzzle.chapter}장 ${puzzle.number}번`),
+      solved ? el('span', 'puzzle-mark puzzle-solved', '✓ 풀었음') : movePips(puzzle, 0, 'pips pips-small'),
+    );
+    chip.addEventListener('click', () => openPuzzle(puzzle));
+    picker.append(chip);
+  }
+
+  if (!s) {
+    body.append(el('p', 'muted', '먼저 두는 쪽이 상대를 외통으로 잡는 문제입니다. 문제를 고르세요.'), picker);
+    return;
+  }
+
+  const mine = puzzleSide(s.puzzle);
+  const goal = el('div', 'puzzle-goal');
+  goal.append(
+    el('strong', sideColorClass(mine), `${SIDE_NAME[mine]} 차례`),
+    movePips(s.puzzle, puzzleMovesUsed(), 'pips'),
+  );
+  const message = el('p', `puzzle-message puzzle-${s.message.tone}`, s.message.text);
+  message.setAttribute('role', 'status');
+
+  const actions = el('div', 'row wrap');
+  const action = (label: string, run: () => void, disabled = false, cls = 'btn') => {
+    const button = el('button', cls, label);
+    button.type = 'button';
+    button.disabled = disabled;
+    button.addEventListener('click', run);
+    actions.append(button);
+  };
+  const playing = s.phase === 'play';
+  action(s.answer ? '정답 숨기기' : '정답 보기', () => void togglePuzzleAnswer(), !playing, s.answer ? 'btn btn-on' : 'btn');
+  action('다시 풀기', retryPuzzle, game.history.length === 0 && playing);
+
+  body.append(goal, message);
+  if (s.answer) {
+    // The same numbered list a hint shows for its expected line.
+    const steps = el('ol', 'hint-steps');
+    game.describeLine(s.answer, s.answer.length).forEach((text, i) => {
+      const step = el('li', `hint-step ${sideColorClass(i % 2 === 0 ? mine : mine === 'cho' ? 'han' : 'cho')}`);
+      step.append(el('span', 'hint-step-no', String(i + 1)), el('span', '', text));
+      steps.append(step);
+    });
+    body.append(steps);
+  }
+  body.append(actions, picker);
 }
 
 async function requestHint(): Promise<void> {
@@ -652,6 +1070,11 @@ function renderStatus(): void {
     );
     if (game.inCheck()) headline.append(el('span', 'badge-check', '장군!'));
     if (computerThinking) headline.append(el('span', 'muted', '컴퓨터 생각 중…'));
+  }
+  // Scores and the evaluation would give a mate puzzle away.
+  if (session) {
+    box.append(headline);
+    return;
   }
 
   const scores = el('div', 'status-scores');
@@ -867,6 +1290,21 @@ function renderMoves(): void {
 
 function hintArrows(): Arrow[] {
   const arrows: Arrow[] = [];
+  if (session) {
+    const mine = puzzleSide(session.puzzle);
+    (session.answer ?? []).forEach((uci, i) => {
+      const move = parseUci(uci);
+      if (!move) return;
+      arrows.push({
+        from: move.from,
+        to: move.to,
+        label: String(i + 1),
+        tone: i % 2 === 0 ? mine : mine === 'cho' ? 'han' : 'cho',
+        step: i,
+      });
+    });
+    return arrows;
+  }
   const focused = hint.find((cand) => cand.rank === selectedHint);
   if (focused) {
     // A hint is selected: draw its expected line, alternating sides, numbered in playing order.
@@ -922,6 +1360,7 @@ function render(): void {
   renderStatus();
   renderHints();
   renderMoves();
+  renderPuzzle();
 
   els.hintBtn.disabled = !engine.ready || thinking || computerThinking || outcome.over;
   els.hintBtn.textContent = thinking ? '생각 중…' : '힌트';
@@ -942,8 +1381,9 @@ function render(): void {
       : '엔진이 준비되면 쓸 수 있습니다.';
   }
   els.undoBtn.disabled = game.history.length === 0;
-  els.navFirst.disabled = els.navBack.disabled = game.history.length === 0;
-  els.navForward.disabled = els.navLast.disabled = future.length === 0;
+  const navBusy = session?.phase === 'busy';
+  els.navFirst.disabled = els.navBack.disabled = navBusy || game.history.length === 0;
+  els.navForward.disabled = els.navLast.disabled = navBusy || future.length === 0;
 }
 
 const IMPORT_HELP =
@@ -1122,6 +1562,12 @@ function bindImportEvents(): void {
 function bindEvents(): void {
   bindImportEvents();
   els.hintBtn.addEventListener('click', () => void requestHint());
+  els.menuPlay.addEventListener('click', closePuzzle);
+  els.menuPuzzle.addEventListener('click', () => {
+    if (session) return;
+    // Start at the first puzzle not solved yet.
+    openPuzzle(PUZZLES.find((p) => !solvedPuzzles.has(p.id)) ?? PUZZLES[0]!);
+  });
   els.passBtn.addEventListener('click', () => {
     const pass = game.passMove();
     if (pass) playMove(pass.uci);
@@ -1175,6 +1621,7 @@ async function main(): Promise<void> {
   await loadRules();
   const saved = loadSaved();
   flipped = saved?.flipped ?? false;
+  solvedPuzzles = loadSolved();
   bindEvents();
   // A stored start position is only trusted if it still passes validation.
   const savedFen =
@@ -1189,6 +1636,10 @@ async function main(): Promise<void> {
     savedFen,
   );
   syncSetupPickers();
+  applyMenuUrl();
+  menuReady = true;
+  syncMenuUrl();
+  window.addEventListener('popstate', applyMenuUrl);
 
   try {
     await engine.init((message) => {

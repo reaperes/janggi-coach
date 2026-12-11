@@ -8,6 +8,10 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>將</text></svg>" />
   </head>
   <body>
+    <nav class="menu" aria-label="메뉴">
+      <button id="menu-play" class="menu-item" type="button">장기 대국</button>
+      <button id="menu-puzzle" class="menu-item" type="button">묘수풀이</button>
+    </nav>
     <main class="layout">
       <section class="board-wrap">
         <svg id="board" class="board" role="img" aria-label="장기판"></svg>
@@ -28,7 +32,12 @@
       <aside class="panel">
         <div id="status" class="card status"></div>
 
-        <div class="card">
+        <div class="card puzzle-card puzzle-only">
+          <h2 id="puzzle-title">박보 묘수풀이</h2>
+          <div id="puzzle-body" class="puzzle-body"></div>
+        </div>
+
+        <div class="card free-only">
           <div class="row">
             <button id="hint-btn" class="btn btn-primary" type="button" disabled>힌트</button>
             <label class="field">
@@ -46,7 +55,7 @@
           <ol id="hint-list" class="hint-list"></ol>
         </div>
 
-        <div class="card">
+        <div class="card free-only">
           <h2>컴퓨터 대국</h2>
           <div class="row wrap">
             <button id="computer-btn" class="btn" type="button" disabled>컴퓨터와 두기</button>
@@ -55,7 +64,7 @@
           <p id="computer-info" class="muted"></p>
         </div>
 
-        <div class="card">
+        <div class="card free-only">
           <div class="row wrap">
             <button id="pass-btn" class="btn" type="button">한수쉼</button>
             <button id="undo-btn" class="btn" type="button">무르기</button>
@@ -63,7 +72,7 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card free-only">
           <h2>새 대국</h2>
           <p class="muted">상차림을 고르세요. 화면에 놓이는 모양 그대로입니다.</p>
           <div id="setup-picker" class="setup-picker"></div>
@@ -72,7 +81,7 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card free-only">
           <h2>국면 불러오기</h2>
           <div class="row wrap">
             <button id="import-btn" class="btn" type="button">스크린샷으로 불러오기</button>
