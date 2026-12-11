@@ -269,6 +269,18 @@ select:focus-visible {
   font-size: 12px;
 }
 
+/* Evaluation the best line leads to; dimmed while the search behind it is still running. */
+.eval-expected {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  transition: opacity 0.2s;
+}
+
+.eval-expected-pending {
+  opacity: 0.55;
+}
+
 /* Hints */
 .hint-list {
   display: flex;

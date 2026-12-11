@@ -217,6 +217,22 @@ interface Evaluation {
   depth: number;
 }
 let evaluation: Evaluation | null = null;
+/**
+ * Where the best line found by the deep search leads, from Cho's point of view. That
+ * search is the one behind the hint button; it starts by itself once the quick
+ * evaluation is in, so the hint is usually ready before it is asked for.
+ */
+let expected: Evaluation | null = null;
+/** True while the deep search is still refining `expected`. */
+let expectedPending = false;
+/** The deep search in progress, if any. */
+let deep: { key: string; movetimeMs: number } | null = null;
+let deepToken = 0;
+let deepCandidates: Candidate[] = [];
+/** True once the hint button was pressed for this position: the deep search is then shown. */
+let hintWanted = false;
+/** True from the moment the quick evaluation is scheduled until it has finished. */
+let evalRunning = false;
 /** True while `evaluation` still belongs to the previous position and a new one is on its way. */
 let evalPending = false;
 let evalToken = 0;
@@ -308,8 +324,14 @@ function setEvaluation(cand: Candidate, turn: Side): void {
   evalPending = false;
 }
 
+function setExpected(cand: Candidate, turn: Side): void {
+  const sign = turn === 'cho' ? 1 : -1;
+  expected = { type: cand.score.type, value: cand.score.value * sign, depth: cand.depth };
+}
+
 function cancelBackgroundEval(): void {
   evalToken += 1;
+  evalRunning = false;
   window.clearTimeout(evalTimer);
 }
 
@@ -319,6 +341,10 @@ function scheduleEval(): void {
   if (session || !engine.ready || game.outcome().over) return;
   // Keep showing the last value (dimmed) instead of snapping the bar back to the middle.
   evalPending = true;
+  evalRunning = true;
+  // A position searched before shows its expected evaluation at once.
+  const known = hintCache.get(hintCacheKey())?.candidates.find((cand) => cand.rank === 1);
+  if (known) setExpected(known, game.turn);
   const token = evalToken;
   // The short delay keeps stepping through the move list from starting a search per step.
   evalTimer = window.setTimeout(() => {
@@ -335,7 +361,17 @@ function scheduleEval(): void {
           renderStatus();
         },
       })
-      .catch(() => undefined);
+      .then(() => {
+        if (token !== evalToken) return;
+        evalRunning = false;
+        // Go straight on to the search behind the hint button.
+        void startDeepSearch(Number(els.hintTime.value));
+      })
+      .catch(() => {
+        if (token !== evalToken) return;
+        evalRunning = false;
+        if (hintWanted) void startDeepSearch(Number(els.hintTime.value));
+      });
   }, 200);
 }
 
@@ -367,6 +403,12 @@ function clearHint(): void {
   hintCached = false;
   extending = false;
   selectedHint = null;
+  hintWanted = false;
+  deepToken += 1;
+  deep = null;
+  deepCandidates = [];
+  expected = null;
+  expectedPending = false;
   explainToken += 1;
   explainingKey = null;
   engine.stop();
@@ -936,57 +978,36 @@ function renderPuzzle(): void {
   body.append(actions, picker);
 }
 
-async function requestHint(): Promise<void> {
+/** Shows the deep search of this position: from the cache, in progress, or started now. */
+function requestHint(): void {
   if (!engine.ready || thinking || computerThinking || game.outcome().over) return;
-  const token = ++hintToken;
-  // The hint search replaces the background evaluation and feeds the bar itself.
-  cancelBackgroundEval();
-  const turn = game.turn;
   const movetimeMs = Number(els.hintTime.value);
   const cacheKey = hintCacheKey();
+  hintWanted = true;
+  // The best move starts out selected, so its line shows up without any interaction.
+  selectedHint = 1;
 
   // Reuse an earlier search of this position unless a longer one is being asked for now.
   const cached = hintCache.get(cacheKey);
   if (cached && cached.movetimeMs >= movetimeMs) {
-    storeHint(cacheKey, cached);
-    hint = cached.candidates;
-    hintCached = true;
-    selectedHint = 1;
-    const best = hint.find((cand) => cand.rank === 1);
-    if (best) setEvaluation(best, turn);
-    render();
-    explainSelected();
+    showCachedHint(cacheKey, cached);
     return;
   }
 
   thinking = true;
   hintCached = false;
-  hint = [];
-  // The best move starts out selected, so its line shows up without any interaction.
-  selectedHint = 1;
+  const running = deep !== null && deep.key === cacheKey && deep.movetimeMs >= movetimeMs;
+  hint = running ? deepCandidates : [];
   render();
-  try {
-    const result = await engine.analyze(game.initialFen, game.uciMoves, {
-      movetimeMs,
-      multiPv: MULTI_PV,
-      onUpdate: (candidates) => {
-        if (token !== hintToken) return;
-        hint = candidates;
-        const best = candidates.find((cand) => cand.rank === 1);
-        if (best) setEvaluation(best, turn);
-        render();
-      },
-    });
-    if (token !== hintToken) return;
-    hint = result.candidates;
-    await extendShortLines(token);
-    if (token !== hintToken) return;
-    // Only searches that ran to the end get here; interrupted ones are never cached.
-    if (hint.length > 0) storeHint(cacheKey, { movetimeMs, candidates: hint });
-  } catch (err) {
-    if (token !== hintToken) return;
-    engineError = err instanceof Error ? err.message : String(err);
-  }
+  // Already on its way, or about to start right after the quick evaluation.
+  if (running || evalRunning) return;
+  void startDeepSearch(movetimeMs);
+}
+
+function showCachedHint(cacheKey: string, cached: CachedHint): void {
+  storeHint(cacheKey, cached);
+  hint = cached.candidates;
+  hintCached = true;
   thinking = false;
   extending = false;
   render();
@@ -994,20 +1015,87 @@ async function requestHint(): Promise<void> {
 }
 
 /**
- * Continues every hint line that stopped short of LINE_PLIES by searching again from
- * the position where it ends, and appending what the engine expects from there.
+ * Searches the current position the way a hint does and keeps the result in the hint
+ * cache. It feeds the expected evaluation as it goes, and the hint list too once the
+ * hint button has been pressed.
  */
-async function extendShortLines(token: number): Promise<void> {
+async function startDeepSearch(movetimeMs: number): Promise<void> {
+  if (session || !engine.ready || computerThinking || game.outcome().over) return;
+  const cacheKey = hintCacheKey();
+  const turn = game.turn;
+  const cached = hintCache.get(cacheKey);
+  if (cached && cached.movetimeMs >= movetimeMs) {
+    const best = cached.candidates.find((cand) => cand.rank === 1);
+    if (best) setExpected(best, turn);
+    expectedPending = false;
+    if (hintWanted) showCachedHint(cacheKey, cached);
+    else renderStatus();
+    return;
+  }
+
+  const token = ++deepToken;
+  const position = hintToken;
+  const stale = () => token !== deepToken || position !== hintToken;
+  const show = (candidates: Candidate[]) => {
+    deepCandidates = candidates;
+    const best = candidates.find((cand) => cand.rank === 1);
+    if (best) setExpected(best, turn);
+    if (hintWanted) {
+      hint = candidates;
+      render();
+    } else {
+      renderStatus();
+    }
+  };
+  deep = { key: cacheKey, movetimeMs };
+  deepCandidates = [];
+  expectedPending = true;
+  renderStatus();
+  try {
+    const result = await engine.analyze(game.initialFen, game.uciMoves, {
+      movetimeMs,
+      multiPv: MULTI_PV,
+      onUpdate: (candidates) => {
+        if (!stale()) show(candidates);
+      },
+    });
+    if (stale()) return;
+    show(result.candidates);
+    await extendShortLines(stale, show);
+    if (stale()) return;
+    // Only searches that ran to the end get here; interrupted ones are never cached.
+    if (deepCandidates.length > 0) storeHint(cacheKey, { movetimeMs, candidates: deepCandidates });
+  } catch (err) {
+    if (stale()) return;
+    if (hintWanted) engineError = err instanceof Error ? err.message : String(err);
+  }
+  deep = null;
+  expectedPending = false;
+  if (hintWanted) {
+    thinking = false;
+    extending = false;
+    render();
+    explainSelected();
+  } else {
+    renderStatus();
+  }
+}
+
+/**
+ * Continues every line of the deep search that stopped short of LINE_PLIES by searching
+ * again from the position where it ends, and appending what the engine expects from there.
+ */
+async function extendShortLines(stale: () => boolean, show: (candidates: Candidate[]) => void): Promise<void> {
   const fen = game.initialFen;
   const played = game.uciMoves;
-  for (const rank of hint.map((cand) => cand.rank)) {
+  for (const rank of deepCandidates.map((cand) => cand.rank)) {
     for (let round = 0; round < EXTEND_ROUNDS; round += 1) {
-      const cand = hint.find((c) => c.rank === rank);
+      const cand = deepCandidates.find((c) => c.rank === rank);
       if (!cand || cand.pv.length >= LINE_PLIES) break;
       // Nothing to add when the line already runs to the end of the game.
       const status = game.lineStatus(cand.pv);
       if (status.over || status.played < cand.pv.length) break;
-      if (!extending) {
+      if (hintWanted && !extending) {
         extending = true;
         render();
       }
@@ -1015,11 +1103,10 @@ async function extendShortLines(token: number): Promise<void> {
         movetimeMs: EXTEND_MOVETIME_MS,
         multiPv: 1,
       });
-      if (token !== hintToken) return;
+      if (stale()) return;
       const tail = more.candidates[0]?.pv ?? (more.bestMove ? [more.bestMove] : []);
       if (tail.length === 0) break;
-      hint = hint.map((c) => (c.rank === rank ? { ...c, pv: [...c.pv, ...tail] } : c));
-      render();
+      show(deepCandidates.map((c) => (c.rank === rank ? { ...c, pv: [...c.pv, ...tail] } : c)));
     }
   }
 }
@@ -1105,14 +1192,8 @@ function evaluationRow(outcome: ReturnType<Game['outcome']>): HTMLElement {
     text = engineError ? '계산할 수 없습니다' : '계산 중…';
   } else {
     const { type, value, depth } = evaluation;
-    const ahead: Side = value >= 0 ? 'cho' : 'han';
-    if (type === 'mate') {
-      choShare = value > 0 ? 100 : 0;
-      text = `${SIDE_NAME[ahead]} ${Math.abs(value)}수 외통`;
-    } else {
-      choShare = 100 / (1 + Math.exp(-value / EVAL_BAR_SCALE));
-      text = value === 0 ? '균형' : `${SIDE_NAME[ahead]} +${(Math.abs(value) / 100).toFixed(2)}`;
-    }
+    choShare = type === 'mate' ? (value > 0 ? 100 : 0) : 100 / (1 + Math.exp(-value / EVAL_BAR_SCALE));
+    text = evaluationText(evaluation);
     detail = evalPending ? '계산 중…' : `깊이 ${depth}`;
   }
 
@@ -1128,13 +1209,30 @@ function evaluationRow(outcome: ReturnType<Game['outcome']>): HTMLElement {
     outcome.over ? (outcome.winner ?? null) : evaluation && evaluation.value !== 0
       ? evaluation.value > 0 ? 'cho' : 'han'
       : null;
-  label.append(
-    el('span', 'muted', '형세'),
-    el('strong', leader ? sideColorClass(leader) : '', text),
-    el('span', 'muted eval-detail', detail),
-  );
+  label.append(el('span', 'muted', '형세'), el('strong', leader ? sideColorClass(leader) : '', text));
+  // Where the best line leads, as far as the deep search has got.
+  if (!outcome.over && evaluation && expected) {
+    const ahead = expected.value !== 0 ? (expected.value > 0 ? 'cho' : 'han') : null;
+    const forecast = el('span', expectedPending ? 'eval-expected eval-expected-pending' : 'eval-expected');
+    forecast.title = '가장 좋은 수순대로 두었을 때 예상되는 형세';
+    forecast.append(
+      el('span', 'muted', '→ 예상'),
+      el('strong', ahead ? sideColorClass(ahead) : '', evaluationText(expected)),
+    );
+    label.append(forecast);
+    if (!evalPending) detail = expectedPending ? '예상 계산 중…' : `깊이 ${expected.depth}`;
+  } else if (!outcome.over && evaluation && expectedPending && !evalPending) {
+    detail = '예상 계산 중…';
+  }
+  label.append(el('span', 'muted eval-detail', detail));
   row.append(bar, label);
   return row;
+}
+
+function evaluationText({ type, value }: Evaluation): string {
+  const ahead: Side = value >= 0 ? 'cho' : 'han';
+  if (type === 'mate') return `${SIDE_NAME[ahead]} ${Math.abs(value)}수 외통`;
+  return value === 0 ? '균형' : `${SIDE_NAME[ahead]} +${(Math.abs(value) / 100).toFixed(2)}`;
 }
 
 function renderHints(): void {
@@ -1561,7 +1659,7 @@ function bindImportEvents(): void {
 
 function bindEvents(): void {
   bindImportEvents();
-  els.hintBtn.addEventListener('click', () => void requestHint());
+  els.hintBtn.addEventListener('click', requestHint);
   els.menuPlay.addEventListener('click', closePuzzle);
   els.menuPuzzle.addEventListener('click', () => {
     if (session) return;
