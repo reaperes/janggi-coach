@@ -21,7 +21,7 @@ import {
 const STORAGE_KEY = 'janggi-coach:v1';
 const MULTI_PV = 3;
 /** How many moves of a hint's expected line are drawn on the board. */
-const LINE_PLIES = 14;
+const LINE_PLIES = 16;
 /**
  * The engine sometimes ends a search with a line that is only a move or two long. Such a
  * line is continued by searching again from where it stops: this long per extra search,
@@ -29,6 +29,8 @@ const LINE_PLIES = 14;
  */
 const EXTEND_MOVETIME_MS = 400;
 const EXTEND_ROUNDS = 4;
+/** Thinking time of the search behind the hint button. */
+const HINT_MOVETIME_MS = 10000;
 /** Thinking time for the always-on evaluation shown in the status card. */
 const EVAL_MOVETIME_MS = 800;
 /** Centipawn scale of the evaluation bar: this much advantage fills about 73% of it. */
@@ -52,7 +54,6 @@ const els = {
   board: $<SVGSVGElement>('#board'),
   status: $<HTMLDivElement>('#status'),
   hintBtn: $<HTMLButtonElement>('#hint-btn'),
-  hintTime: $<HTMLSelectElement>('#hint-time'),
   hintList: $<HTMLOListElement>('#hint-list'),
   engineStatus: $<HTMLParagraphElement>('#engine-status'),
   computerBtn: $<HTMLButtonElement>('#computer-btn'),
@@ -365,12 +366,12 @@ function scheduleEval(): void {
         if (token !== evalToken) return;
         evalRunning = false;
         // Go straight on to the search behind the hint button.
-        void startDeepSearch(Number(els.hintTime.value));
+        void startDeepSearch(HINT_MOVETIME_MS);
       })
       .catch(() => {
         if (token !== evalToken) return;
         evalRunning = false;
-        if (hintWanted) void startDeepSearch(Number(els.hintTime.value));
+        if (hintWanted) void startDeepSearch(HINT_MOVETIME_MS);
       });
   }, 200);
 }
@@ -981,7 +982,7 @@ function renderPuzzle(): void {
 /** Shows the deep search of this position: from the cache, in progress, or started now. */
 function requestHint(): void {
   if (!engine.ready || thinking || computerThinking || game.outcome().over) return;
-  const movetimeMs = Number(els.hintTime.value);
+  const movetimeMs = HINT_MOVETIME_MS;
   const cacheKey = hintCacheKey();
   hintWanted = true;
   // The best move starts out selected, so its line shows up without any interaction.
