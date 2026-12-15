@@ -83,6 +83,14 @@ p {
   font-weight: 600;
 }
 
+/* A card title with its main action at the right end. */
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .row {
   display: flex;
   align-items: center;
