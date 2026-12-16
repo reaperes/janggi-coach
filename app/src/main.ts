@@ -62,7 +62,6 @@ const els = {
   computerSwap: $<HTMLButtonElement>('#computer-swap'),
   computerInfo: $<HTMLParagraphElement>('#computer-info'),
   passBtn: $<HTMLButtonElement>('#pass-btn'),
-  undoBtn: $<HTMLButtonElement>('#undo-btn'),
   flipBtn: $<HTMLButtonElement>('#flip-btn'),
   moveList: $<HTMLOListElement>('#move-list'),
   navFirst: $<HTMLButtonElement>('#nav-first'),
@@ -1484,7 +1483,6 @@ function render(): void {
       ? `지금 국면에서 이어서 둡니다. 지금 둘 차례인 ${game.turn === 'cho' ? '초를' : '한을'} 내가 맡습니다.`
       : '엔진이 준비되면 쓸 수 있습니다.';
   }
-  els.undoBtn.disabled = game.history.length === 0;
   const navBusy = session?.phase === 'busy';
   els.navFirst.disabled = els.navBack.disabled = navBusy || game.history.length === 0;
   els.navForward.disabled = els.navLast.disabled = navBusy || future.length === 0;
@@ -1688,14 +1686,6 @@ function bindEvents(): void {
   els.passBtn.addEventListener('click', () => {
     const pass = game.passMove();
     if (pass) playMove(pass.uci);
-  });
-  els.undoBtn.addEventListener('click', () => {
-    // Undo deletes the last move for good, along with anything ahead of it.
-    if (!game.undo()) return;
-    // Against the computer, also take back its reply so it is the user's turn again.
-    if (computerSide === game.turn) game.undo();
-    future = [];
-    afterPositionChange();
   });
   els.computerBtn.addEventListener('click', toggleComputer);
   els.computerSwap.addEventListener('click', () => {

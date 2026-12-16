@@ -10,7 +10,7 @@ A Janggi (Korean chess) practice and coaching app that runs entirely in the brow
 - **Telegram integration (optional)**: with the relay in `../integrations/telegram-relay` running, a screenshot posted to a Telegram chat opens the import dialog automatically. Tick "텔레그램 연동" in the import card to connect.
 - **Play the computer**: continue from the position on the board against the engine at full strength, with a button to swap sides.
 - **Rules**: the `janggimodern` variant of Fairy-Stockfish. Legal moves are judged by `ffish-es6` (WASM), which shares the same code base.
-- Step back and forward through the game (buttons, arrow keys, or clicking a move), pass, undo, board flip, four opening setups per side, score display (1.5 bonus for Han), and resume after reload.
+- Step back and forward through the game (buttons, arrow keys, or clicking a move), pass, board flip, four opening setups per side, score display (1.5 bonus for Han), and resume after reload.
 
 ## Getting started
 
