@@ -603,6 +603,15 @@ select:focus-visible {
   border-top: 1px solid var(--line);
 }
 
+.hint-auto {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .relay-toggle {
   display: flex;
   align-items: center;

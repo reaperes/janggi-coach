@@ -19,6 +19,8 @@ import {
 } from './types';
 
 const STORAGE_KEY = 'janggi-coach:v1';
+/** Whether hints are shown for every position without pressing the button. */
+const AUTO_HINT_STORAGE_KEY = 'janggi-coach:auto-hint';
 const MULTI_PV = 3;
 /** How many moves of a hint's expected line are drawn on the board. */
 const LINE_PLIES = 16;
@@ -73,6 +75,7 @@ const els = {
   importFile: $<HTMLInputElement>('#import-file'),
   importStatus: $<HTMLParagraphElement>('#import-status'),
   relayToggle: $<HTMLInputElement>('#relay-toggle'),
+  hintAuto: $<HTMLInputElement>('#hint-auto'),
   relayUrl: $<HTMLInputElement>('#relay-url'),
   relayStatus: $<HTMLParagraphElement>('#relay-status'),
   editBtn: $<HTMLButtonElement>('#edit-btn'),
@@ -426,6 +429,8 @@ function afterPositionChange(byPlay = true): void {
   computerThinking = false;
   if (shouldComputerMove(byPlay)) startComputerMove();
   else scheduleEval();
+  // With "always show" on, every new position gets its hint without a press.
+  if (els.hintAuto.checked && !session) requestHint();
   save();
   render();
 }
@@ -1661,6 +1666,19 @@ function bindImportEvents(): void {
 function bindEvents(): void {
   bindImportEvents();
   els.hintBtn.addEventListener('click', requestHint);
+  try {
+    els.hintAuto.checked = localStorage.getItem(AUTO_HINT_STORAGE_KEY) === '1';
+  } catch {
+    // Starts switched off when storage is unavailable.
+  }
+  els.hintAuto.addEventListener('change', () => {
+    try {
+      localStorage.setItem(AUTO_HINT_STORAGE_KEY, els.hintAuto.checked ? '1' : '0');
+    } catch {
+      // Carry on without saving when storage is unavailable.
+    }
+    if (els.hintAuto.checked && !session) requestHint();
+  });
   els.menuPlay.addEventListener('click', closePuzzle);
   els.menuPuzzle.addEventListener('click', () => {
     if (session) return;
