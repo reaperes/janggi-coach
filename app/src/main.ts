@@ -5,6 +5,7 @@ import { explainCandidate, type Insight } from './explain';
 import { setupEditor } from './editor';
 import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
+import { findForcedMate } from './solve';
 import { loadSolved, markSolved, onSolution, PUZZLES, type Puzzle } from './puzzles';
 import { connectRelay, DEFAULT_RELAY_URL, normalizeRelayUrl, type RelayStatus } from './relay';
 import { recognizeScreenshot } from './vision';
@@ -1014,10 +1015,13 @@ async function togglePuzzleAnswer(): Promise<void> {
     const fits = (cand: Candidate) => cand.score.type === 'mate' && cand.score.value > 0 && cand.score.value <= left;
     const cand = await puzzleSearch(PUZZLE_ANSWER_MS, fits);
     if (token !== puzzleToken) return;
-    if (cand && fits(cand)) {
+    // The engine overlooks some mates; a plain search of every move settles those.
+    if (!cand || !fits(cand)) line = findForcedMate(game, left);
+    // Failing that, a mate the engine did find is still worth showing, even a longer one.
+    if (!line && cand && cand.score.type === 'mate' && cand.score.value > 0) {
       line = cand.pv;
       // The engine often cuts a mating line short; read on from its end up to the mate.
-      for (let round = 0; round < 2 * left; round += 1) {
+      for (let round = 0; round < 2 * cand.score.value; round += 1) {
         const status = game.lineStatus(line);
         if (status.over || status.played < line.length) break;
         const more = await engine.analyze(game.initialFen, [...moves, ...line], {
@@ -1076,21 +1080,24 @@ function renderPuzzle(): void {
   const s = session;
   els.puzzleTitle.textContent = s ? `묘수풀이 ${s.puzzle.chapter}장 문제 ${s.puzzle.number}` : '박보 묘수풀이';
 
+  const solvedCount = PUZZLES.filter((puzzle) => solvedPuzzles.has(puzzle.id)).length;
+  const pickerHead = el('p', 'muted puzzle-picker-head', `1장 초중급 · ${PUZZLES.length}문제 가운데 ${solvedCount}문제 풀었음`);
   const picker = el('div', 'puzzle-picker');
   for (const puzzle of PUZZLES) {
     const solved = solvedPuzzles.has(puzzle.id);
-    const chip = el('button', `btn puzzle-chip${s?.puzzle.id === puzzle.id ? ' btn-on' : ''}`);
+    const current = s?.puzzle.id === puzzle.id;
+    const chip = el('button', `btn puzzle-chip${current ? ' btn-on' : ''}${solved ? ' puzzle-chip-solved' : ''}`);
     chip.type = 'button';
-    chip.append(
-      el('span', '', `${puzzle.chapter}장 ${puzzle.number}번`),
-      solved ? el('span', 'puzzle-mark puzzle-solved', '✓ 풀었음') : movePips(puzzle, 0, 'pips pips-small'),
-    );
+    chip.textContent = String(puzzle.number);
+    chip.title = `${puzzle.chapter}장 문제 ${puzzle.number} · ${puzzle.mateIn}수 외통${solved ? ' · 풀었음' : ''}`;
+    chip.setAttribute('aria-label', chip.title);
+    if (current) chip.setAttribute('aria-current', 'true');
     chip.addEventListener('click', () => openPuzzle(puzzle));
     picker.append(chip);
   }
 
   if (!s) {
-    body.append(el('p', 'muted', '먼저 두는 쪽이 상대를 외통으로 잡는 문제입니다. 문제를 고르세요.'), picker);
+    body.append(el('p', 'muted', '먼저 두는 쪽이 상대를 외통으로 잡는 문제입니다. 문제를 고르세요.'), pickerHead, picker);
     return;
   }
 
@@ -1113,6 +1120,11 @@ function renderPuzzle(): void {
   };
   const playing = s.phase === 'play';
   action(s.answer ? '정답 숨기기' : '정답 보기', () => void togglePuzzleAnswer(), !playing, s.answer ? 'btn btn-on' : 'btn');
+  // A pass is a legal move, and now and then the waiting move a puzzle calls for.
+  action('한수쉼', () => {
+    const pass = game.passMove();
+    if (pass) void puzzleMove(pass.uci);
+  }, !playing || game.passMove() === null);
   action('다시 풀기', retryPuzzle, game.history.length === 0 && playing);
 
   body.append(goal, message);
@@ -1126,7 +1138,7 @@ function renderPuzzle(): void {
     });
     body.append(steps);
   }
-  body.append(actions, picker);
+  body.append(actions, pickerHead, picker);
 }
 
 /** Shows the deep search of this position: from the cache, in progress, or started now. */

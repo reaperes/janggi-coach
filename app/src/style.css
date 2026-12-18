@@ -1143,31 +1143,37 @@ body:not(.puzzle-mode) .puzzle-only {
   gap: 10px;
 }
 
+.puzzle-picker-head {
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+/* One numbered button per puzzle; solved ones are tinted and ticked. */
 .puzzle-picker {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .puzzle-chip {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 8px 6px;
+  position: relative;
+  padding: 8px 0;
+  font-variant-numeric: tabular-nums;
 }
 
-.puzzle-mark {
-  font-size: 12px;
-  font-weight: 500;
+.puzzle-chip-solved:not(.btn-on) {
+  border-color: #b9d9c4;
+  background: #e4f3ea;
+  color: #12592f;
 }
 
-.puzzle-solved {
-  color: var(--cho);
-}
-
-.btn-on .puzzle-mark {
-  color: inherit;
+.puzzle-chip-solved::after {
+  content: '✓';
+  position: absolute;
+  top: 1px;
+  right: 3px;
+  font-size: 9px;
+  line-height: 1;
 }
 
 .puzzle-goal {
@@ -1195,17 +1201,6 @@ body:not(.puzzle-mode) .puzzle-only {
 
 .pip-used {
   background: currentColor;
-}
-
-.pips-small {
-  gap: 3px;
-  justify-content: center;
-}
-
-.pips-small .pip {
-  width: 9px;
-  height: 9px;
-  border-width: 1.5px;
 }
 
 .puzzle-message {
