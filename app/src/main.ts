@@ -74,6 +74,8 @@ const els = {
   importFile: $<HTMLInputElement>('#import-file'),
   importStatus: $<HTMLParagraphElement>('#import-status'),
   relayToggle: $<HTMLInputElement>('#relay-toggle'),
+  trendReadout: $<HTMLSpanElement>('#trend-readout'),
+  trendPlot: $<HTMLDivElement>('#trend-plot'),
   hintAuto: $<HTMLInputElement>('#hint-auto'),
   relayUrl: $<HTMLInputElement>('#relay-url'),
   relayStatus: $<HTMLParagraphElement>('#relay-status'),
@@ -325,11 +327,155 @@ function setEvaluation(cand: Candidate, turn: Side): void {
   const sign = turn === 'cho' ? 1 : -1;
   evaluation = { type: cand.score.type, value: cand.score.value * sign, depth: cand.depth };
   evalPending = false;
+  noteEvaluation(hintCacheKey(), evaluation);
 }
 
 function setExpected(cand: Candidate, turn: Side): void {
   const sign = turn === 'cho' ? 1 : -1;
   expected = { type: cand.score.type, value: cand.score.value * sign, depth: cand.depth };
+  noteEvaluation(hintCacheKey(), expected);
+}
+
+/**
+ * The deepest evaluation seen for each position (keyed like the hint cache), from Cho's
+ * point of view. The trend graph draws one point per move of the game from it.
+ */
+const evalTrail = new Map<string, Evaluation>();
+/** Thinking time per position when the graph fills in moves that were never evaluated. */
+const TRAIL_MOVETIME_MS = 300;
+/** The move the pointer is over in the trend graph. */
+let trendHover: number | null = null;
+
+function noteEvaluation(key: string, value: Evaluation): void {
+  const known = evalTrail.get(key);
+  if (known && known.depth > value.depth) return;
+  evalTrail.set(key, value);
+  // Bound the memory of a long session; the oldest positions go first.
+  if (evalTrail.size > 2000) evalTrail.delete(evalTrail.keys().next().value!);
+}
+
+/** Share of the bar (0-100) that belongs to Cho for an evaluation. */
+function choShareOf({ type, value }: Evaluation): number {
+  if (type === 'mate') return value > 0 ? 100 : 0;
+  return 100 / (1 + Math.exp(-value / EVAL_BAR_SCALE));
+}
+
+/**
+ * Evaluates the moves of the game that have no point in the trend graph yet, one short
+ * search each. Runs once the engine has nothing else to do for the current position.
+ */
+async function fillTrail(stale: () => boolean): Promise<void> {
+  if (session || !engine.ready) return;
+  const fen = game.initialFen;
+  const moves = [...game.uciMoves, ...future];
+  const first = fenTurn(fen);
+  for (let ply = 0; ply <= moves.length; ply += 1) {
+    const prefix = moves.slice(0, ply);
+    const key = `${fen}|${prefix.join(' ')}`;
+    if (evalTrail.has(key)) continue;
+    const result = await engine.analyze(fen, prefix, { movetimeMs: TRAIL_MOVETIME_MS, multiPv: 1 });
+    if (stale()) return;
+    const best = result.candidates[0];
+    // A finished game has nothing to search; its last point stays empty.
+    if (!best) continue;
+    const mover: Side = ply % 2 === 0 ? first : first === 'cho' ? 'han' : 'cho';
+    const sign = mover === 'cho' ? 1 : -1;
+    noteEvaluation(key, { type: best.score.type, value: best.score.value * sign, depth: best.depth });
+    renderTrend();
+  }
+}
+
+function renderTrend(): void {
+  const plot = els.trendPlot;
+  if (session) {
+    plot.replaceChildren();
+    els.trendReadout.replaceChildren();
+    return;
+  }
+  const fen = game.initialFen;
+  const moves = [...game.uciMoves, ...future];
+  const total = moves.length;
+  const here = game.history.length;
+  const points: (Evaluation | null)[] = [];
+  for (let ply = 0; ply <= total; ply += 1) {
+    points.push(evalTrail.get(`${fen}|${moves.slice(0, ply).join(' ')}`) ?? null);
+  }
+
+  // The plot stretches to the card, so everything is drawn in a fixed box of units.
+  const W = 300;
+  const H = 96;
+  const PAD = 6;
+  // The first move sits at the left edge and the tenth at the right one; a longer game
+  // is squeezed so that its last move stays at the right edge.
+  const x = (ply: number) => PAD + ((ply - 1) / trendSpan(total)) * (W - 2 * PAD);
+  const y = (share: number) => PAD + ((100 - share) / 100) * (H - 2 * PAD);
+  const mid = y(50);
+  const f = (n: number) => n.toFixed(1);
+
+  let line = '';
+  let area = '';
+  let dots = '';
+  let run: number[] = [];
+  const closeRun = () => {
+    if (run.length === 1) {
+      const ply = run[0]!;
+      const py = y(choShareOf(points[ply]!));
+      dots += `<line class="trend-dot" x1="${f(x(ply))}" y1="${f(py)}" x2="${f(x(ply))}" y2="${f(py)}"/>`;
+    } else if (run.length > 1) {
+      const path = run.map((ply) => `${f(x(ply))},${f(y(choShareOf(points[ply]!)))}`).join(' L');
+      line += `M${path} `;
+      area += `M${f(x(run[0]!))},${f(mid)} L${path} L${f(x(run[run.length - 1]!))},${f(mid)} Z `;
+    }
+    run = [];
+  };
+  // The graph starts at the first move; the start position has no point of its own.
+  points.forEach((point, ply) => {
+    if (point && ply > 0) run.push(ply);
+    else closeRun();
+  });
+  closeRun();
+
+  const marker = (ply: number, cls: string) =>
+    `<line class="${cls}" x1="${f(x(ply))}" y1="0" x2="${f(x(ply))}" y2="${H}"/>`;
+  const herePoint = here > 0 ? points[here] : null;
+  const hereDot = herePoint
+    ? `<line class="trend-here-dot" x1="${f(x(here))}" y1="${f(y(choShareOf(herePoint)))}" x2="${f(x(here))}" y2="${f(y(choShareOf(herePoint)))}"/>`
+    : '';
+  const hover = trendHover !== null && trendHover <= total && trendHover !== here ? marker(trendHover, 'trend-hover') : '';
+  const known = points.filter((point, ply) => point && ply > 0).length;
+  plot.innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="수마다의 형세 추이. ${total}수 가운데 ${known}개 국면이 계산되었습니다.">` +
+    `<defs><clipPath id="trend-up"><rect x="0" y="0" width="${W}" height="${f(mid)}"/></clipPath>` +
+    `<clipPath id="trend-down"><rect x="0" y="${f(mid)}" width="${W}" height="${f(H - mid)}"/></clipPath></defs>` +
+    `<path class="trend-area-cho" clip-path="url(#trend-up)" d="${area}"/>` +
+    `<path class="trend-area-han" clip-path="url(#trend-down)" d="${area}"/>` +
+    `<line class="trend-mid" x1="0" y1="${f(mid)}" x2="${W}" y2="${f(mid)}"/>` +
+    `${here > 0 ? marker(here, 'trend-here') : ''}${hover}` +
+    `<path class="trend-line" d="${line}"/>${dots}${hereDot}</svg>` +
+    '<span class="trend-side trend-side-top">초 유리</span><span class="trend-side trend-side-bottom">한 유리</span>';
+
+  // The readout names the move under the pointer, or the one on the board.
+  const shown = trendHover !== null && trendHover <= total ? trendHover : here;
+  const value = points[shown];
+  els.trendReadout.replaceChildren(
+    el('span', 'muted', shown === 0 ? '시작 국면' : `${shown}수째`),
+    el('strong', '', value ? evaluationText(value) : '계산 전'),
+  );
+}
+
+/** The move of the game a pointer position in the trend graph stands for. */
+function trendPlyAt(clientX: number): number {
+  const rect = els.trendPlot.getBoundingClientRect();
+  const total = game.history.length + future.length;
+  if (total === 0) return 0;
+  const pad = (6 / 300) * rect.width;
+  const ratio = (clientX - rect.left - pad) / Math.max(1, rect.width - 2 * pad);
+  return Math.max(1, Math.min(total, 1 + Math.round(ratio * trendSpan(total))));
+}
+
+/** Steps between the left and right edge of the trend graph: nine until the game passes ten moves. */
+function trendSpan(total: number): number {
+  return Math.max(9, total - 1);
 }
 
 function cancelBackgroundEval(): void {
@@ -1035,6 +1181,9 @@ async function startDeepSearch(movetimeMs: number): Promise<void> {
     expectedPending = false;
     if (hintWanted) showCachedHint(cacheKey, cached);
     else renderStatus();
+    renderTrend();
+    const position = hintToken;
+    void fillTrail(() => position !== hintToken);
     return;
   }
 
@@ -1083,7 +1232,10 @@ async function startDeepSearch(movetimeMs: number): Promise<void> {
     explainSelected();
   } else {
     renderStatus();
+    renderTrend();
   }
+  // The engine is free now: fill in the moves the graph has no point for.
+  void fillTrail(stale);
 }
 
 /**
@@ -1140,6 +1292,11 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 function renderStatus(): void {
+  renderStatusCard();
+  renderTrend();
+}
+
+function renderStatusCard(): void {
   const outcome = game.outcome();
   const score = game.score();
   const box = els.status;
@@ -1664,6 +1821,17 @@ function bindImportEvents(): void {
 function bindEvents(): void {
   bindImportEvents();
   els.hintBtn.addEventListener('click', requestHint);
+  els.trendPlot.addEventListener('pointermove', (event) => {
+    const ply = trendPlyAt(event.clientX);
+    if (ply === trendHover) return;
+    trendHover = ply;
+    renderTrend();
+  });
+  els.trendPlot.addEventListener('pointerleave', () => {
+    trendHover = null;
+    renderTrend();
+  });
+  els.trendPlot.addEventListener('click', (event) => goTo(trendPlyAt(event.clientX)));
   try {
     els.hintAuto.checked = localStorage.getItem(AUTO_HINT_STORAGE_KEY) === '1';
   } catch {
