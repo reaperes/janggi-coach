@@ -6,7 +6,7 @@ import { setupEditor } from './editor';
 import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
 import { findForcedMate } from './solve';
-import { loadSolved, markSolved, onSolution, PUZZLES, type Puzzle } from './puzzles';
+import { CHAPTERS, loadSolved, markSolved, onSolution, PUZZLES, type Puzzle } from './puzzles';
 import { connectRelay, DEFAULT_RELAY_URL, normalizeRelayUrl, type RelayStatus } from './relay';
 import { recognizeScreenshot } from './vision';
 import {
@@ -271,6 +271,8 @@ let stash: Saved | null = null;
 /** Bumped whenever the puzzle position is replaced, so pending steps for the old one stop. */
 let puzzleToken = 0;
 let solvedPuzzles = new Set<string>();
+/** The chapter whose puzzles the picker lists. */
+let pickerChapter: number | null = null;
 
 /** The side the user plays in a puzzle: whoever is to move in its start position. */
 const puzzleSide = (puzzle: Puzzle): Side => fenTurn(puzzle.fen);
@@ -827,6 +829,7 @@ function resetPuzzleBoard(puzzle: Puzzle): void {
 }
 
 function openPuzzle(puzzle: Puzzle): void {
+  pickerChapter = puzzle.chapter;
   if (!session) stash = snapshot();
   computerSide = null;
   computerToken += 1;
@@ -1080,10 +1083,27 @@ function renderPuzzle(): void {
   const s = session;
   els.puzzleTitle.textContent = s ? `묘수풀이 ${s.puzzle.chapter}장 문제 ${s.puzzle.number}` : '박보 묘수풀이';
 
-  const solvedCount = PUZZLES.filter((puzzle) => solvedPuzzles.has(puzzle.id)).length;
-  const pickerHead = el('p', 'muted puzzle-picker-head', `1장 초중급 · ${PUZZLES.length}문제 가운데 ${solvedCount}문제 풀었음`);
+  // One tab per chapter; the grid below lists the puzzles of the chapter picked.
+  const chapter = pickerChapter ?? s?.puzzle.chapter ?? PUZZLES[0]!.chapter;
+  const inChapter = PUZZLES.filter((puzzle) => puzzle.chapter === chapter);
+  const solvedCount = inChapter.filter((puzzle) => solvedPuzzles.has(puzzle.id)).length;
+  const pickerHead = el('div', 'puzzle-picker-head');
+  const tabs = el('div', 'puzzle-tabs');
+  tabs.setAttribute('role', 'tablist');
+  for (const no of [...new Set(PUZZLES.map((puzzle) => puzzle.chapter))]) {
+    const tab = el('button', `puzzle-tab${no === chapter ? ' puzzle-tab-on' : ''}`, `${no}장 ${CHAPTERS[no] ?? ''}`.trim());
+    tab.type = 'button';
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', String(no === chapter));
+    tab.addEventListener('click', () => {
+      pickerChapter = no;
+      renderPuzzle();
+    });
+    tabs.append(tab);
+  }
+  pickerHead.append(tabs, el('span', 'muted', `${inChapter.length}문제 가운데 ${solvedCount}문제 풀었음`));
   const picker = el('div', 'puzzle-picker');
-  for (const puzzle of PUZZLES) {
+  for (const puzzle of inChapter) {
     const solved = solvedPuzzles.has(puzzle.id);
     const current = s?.puzzle.id === puzzle.id;
     const chip = el('button', `btn puzzle-chip${current ? ' btn-on' : ''}${solved ? ' puzzle-chip-solved' : ''}`);

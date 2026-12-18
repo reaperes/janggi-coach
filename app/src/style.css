@@ -1144,8 +1144,43 @@ body:not(.puzzle-mode) .puzzle-only {
 }
 
 .puzzle-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 4px;
   font-size: 13px;
+}
+
+.puzzle-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: #f1e7d5;
+}
+
+.puzzle-tab {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.puzzle-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.puzzle-tab-on {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgb(60 36 8 / 15%);
 }
 
 /* One numbered button per puzzle; solved ones are tinted and ticked. */
