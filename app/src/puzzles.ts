@@ -11,12 +11,23 @@
  *
  * Problem 42 of chapter 2 is left out: as printed, Han starts in check from a soldier
  * beside its general and is mated after the only legal move.
+ *
+ * Chapter 3 is different in kind. Cho has no room to move there and the source's lines
+ * show Han's moves only, so those puzzles have a `still` defence: Cho answers from the
+ * stored line while the user follows it and otherwise passes whenever it is not in check.
+ * `solution` is the source's line, read from its diagrams, and `mateIn` its length.
+ * Problem 31 is the exception: the printed last move would leave Han's general in
+ * check, so it carries the shortest legal mate against a passing Cho instead.
+ *
+ * All puzzles are played with the bikjang rule the source assumes: a move that leaves the
+ * two generals facing each other on a file is not allowed (see Game's `noBikjang`).
  */
 
 /** Names of the chapters, as shown above the puzzle picker. */
 export const CHAPTERS: Record<number, string> = {
   1: '초중급',
   2: '중고급',
+  3: '부동수',
 };
 
 export interface Puzzle {
@@ -26,6 +37,8 @@ export interface Puzzle {
   fen: string;
   mateIn: number;
   solution: string[];
+  /** How Cho defends: the engine's best move by default, or standing still (see above). */
+  defence?: 'still';
 }
 
 export const PUZZLES: Puzzle[] = [
@@ -878,6 +891,436 @@ export const PUZZLES: Puzzle[] = [
       'h5h2', 'i2g2', 'g3g2', 'f2f1', 'g2f2', 'e2f2', 'h2f2', 'f1f2',
       'h1h2', 'e1g2', 'h2g2', 'f2f1', 'g2e2',
     ],
+  },
+  {
+    id: '3-1',
+    chapter: 3,
+    number: 1,
+    fen: '4kb3/9/9/9/9/9/9/4C4/3KNC3/3ANc3 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'f10d7', 'd2d2', 'd7a9', 'd2d2', 'a9c6', 'd2d2', 'c6e3', 'd2d2',
+      'e3b5',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-2',
+    chapter: 3,
+    number: 2,
+    fen: '4ck3/9/9/9/9/2C3C2/9/6c2/1n1KB4/9 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'e10g10', 'd2d2', 'f10e10', 'd2d2', 'g10d10', 'd2d2', 'd10f10', 'd2d2',
+      'e10e9', 'd2d2', 'e9f9', 'd2d2', 'f10f2',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-3',
+    chapter: 3,
+    number: 3,
+    fen: '9/3ck4/3ac4/9/9/9/9/7b1/2CRC4/3K5 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'e8e10', 'd1d1', 'e9f10', 'd1d1', 'e10h10', 'd1d1', 'd9d2', 'd1d2',
+      'h10d10',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-4',
+    chapter: 3,
+    number: 4,
+    fen: '9/4c4/4k4/9/9/9/9/4C1C1b/3pB4/4K4 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'e8f8', 'e1e1', 'f8f9', 'e1e1', 'e9g9', 'e1e1', 'g9d9', 'e1e1',
+      'd9d1', 'e1e1', 'd1f3', 'e1e1', 'd2d1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-5',
+    chapter: 3,
+    number: 5,
+    fen: '9/4k4/9/9/9/9/9/2cp5/9/2CKC4 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'c3e3', 'd1d1', 'e3e10', 'd1d1', 'e9f10', 'd1d1', 'e10g10', 'd1d1',
+      'g10d10',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-6',
+    chapter: 3,
+    number: 6,
+    fen: '5a3/3kc4/4c4/9/9/9/9/5C3/3p1A3/4KA3 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'e9c9', 'e1e1', 'c9h9', 'e1e1', 'd9d8', 'e1e1', 'f10e9', 'e1e1',
+      'h9d9', 'e1e1', 'd2e2', 'e1e2', 'e8e10',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-7',
+    chapter: 3,
+    number: 7,
+    fen: '5k3/3a5/9/9/9/5b3/6b2/2C1C4/1cB6/1BNK5 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'f5h8', 'd1d1', 'h8e6', 'd1d1', 'e6b4', 'd1d1', 'b4d7', 'd1d1',
+      'd7f4',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-8',
+    chapter: 3,
+    number: 8,
+    fen: '9/4ck3/9/9/9/9/4C4/3KANc2/4C4/1n7 b - - 0 1',
+    mateIn: 8,
+    solution: [
+      'e9g9', 'd3d3', 'g9d9', 'd3d3', 'd9d1', 'd3d3', 'd1a1', 'd3d3',
+      'a1f1', 'd3d3', 'f1f4', 'd3d3', 'f4f10', 'd3d3', 'f10f3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-9',
+    chapter: 3,
+    number: 9,
+    fen: '4bk3/9/9/9/9/9/5C3/2c6/1cB6/1BNKC4 b - - 0 1',
+    mateIn: 9,
+    solution: [
+      'e10g7', 'd1d1', 'g7d5', 'd1d1', 'd5a3', 'd1d1', 'a3c6', 'd1d1',
+      'c6a9', 'd1d1', 'a9d7', 'd1d1', 'd7g9', 'd1d1', 'g9i6', 'd1d1',
+      'i6g3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-10',
+    chapter: 3,
+    number: 10,
+    fen: '4k4/4c4/9/9/9/9/4C4/2p1KA3/4CBc2/9 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'e10f10', 'e3e3', 'f10f9', 'e3e3', 'e9g9', 'e3e3', 'g9d9', 'e3e3',
+      'f9e9', 'e3e3', 'e9d8', 'e3e3', 'c3d3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-11',
+    chapter: 3,
+    number: 11,
+    fen: '4c4/4k4/9/9/9/9/4c4/4A4/3CRC3/3AK1p2 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'e9f10', 'e1e1', 'e10g10', 'e1e1', 'g10d10', 'e1e1', 'f10e9', 'e1e1',
+      'e9d9', 'e1e1', 'd10d3', 'e1e1', 'g1f1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-12',
+    chapter: 3,
+    number: 12,
+    fen: '4c2b1/4k4/9/9/9/9/3C5/3K5/3Cc4/9 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'e9e8', 'd3d3', 'e2e9', 'd3d3', 'e10i10', 'd3d3', 'h10f7', 'd3d3',
+      'f7i5', 'd3d3', 'i10i3', 'd3d3', 'i5f3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-13',
+    chapter: 3,
+    number: 13,
+    fen: '4k4/4c4/9/9/4b4/9/9/3C5/3K5/3C5 b - - 0 1',
+    mateIn: 10,
+    solution: [
+      'e6h4', 'd2d2', 'e10f10', 'd2d2', 'f10f9', 'd2d2', 'f9f8', 'd2d2',
+      'f8e8', 'd2d2', 'h4f7', 'd2d2', 'f7i9', 'd2d2', 'i9g6', 'd2d2',
+      'g6i3', 'd2d2', 'i3f5',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-14',
+    chapter: 3,
+    number: 14,
+    fen: '4c4/4k4/9/9/9/9/5p3/3C5/3K5/2cNC4 b - - 0 1',
+    mateIn: 10,
+    solution: [
+      'f4g4', 'd2d2', 'g4h4', 'd2d2', 'h4i4', 'd2d2', 'i4i3', 'd2d2',
+      'i3i2', 'd2d2', 'i2h2', 'd2d2', 'h2g2', 'd2d2', 'g2f2', 'd2d2',
+      'e10e2', 'd2d2', 'e2g2',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-15',
+    chapter: 3,
+    number: 15,
+    fen: '3ck4/4c4/9/9/9/9/1b7/2C2C3/5A3/1B2KA3 b - - 0 1',
+    mateIn: 10,
+    solution: [
+      'd10f10', 'e1e1', 'f10b10', 'e1e1', 'e10d10', 'e1e1', 'b10b2', 'e1e1',
+      'b2i2', 'e1e1', 'd10d9', 'e1e1', 'i2d2', 'e1e1', 'd2d10', 'e1e1',
+      'd10d1', 'e1e1', 'd1a1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-16',
+    chapter: 3,
+    number: 16,
+    fen: '5k3/4c4/9/9/9/5b3/9/3C5/4C4/3KRAc2 b - - 0 1',
+    mateIn: 13,
+    solution: [
+      'f5i3', 'd1d2', 'i3f5', 'd2d1', 'f5i7', 'd1d1', 'f10f9', 'd1d1',
+      'i7g4', 'd1d1', 'f9f8', 'd1d1', 'f8e8', 'd1d1', 'e9e4', 'd1d1',
+      'e8f8', 'd1d1', 'e4h4', 'd1d1', 'h4f4', 'd1d1', 'f4f10', 'd1d1',
+      'f10f1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-17',
+    chapter: 3,
+    number: 17,
+    fen: '3c5/3k5/9/9/4c4/9/7b1/9/3C5/2CNK4 b - - 0 1',
+    mateIn: 10,
+    solution: [
+      'd10d4', 'e1e1', 'd9e9', 'e1e1', 'd4i4', 'e1e1', 'i4e4', 'e1e1',
+      'e6e10', 'e1e1', 'e9f9', 'e1e1', 'e4i4', 'e1e1', 'i4f4', 'e1e1',
+      'f4f10', 'e1e1', 'h4e6',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-18',
+    chapter: 3,
+    number: 18,
+    fen: '9/3k5/3c5/9/9/6b2/9/2b6/1CBC5/3NK4 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'd8d10', 'e1e1', 'd10d5', 'e1e1', 'd5h5', 'e1e1', 'h5c5', 'e1e1',
+      'c5c2', 'e1e1', 'c2c6', 'e1e1', 'c6c1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-19',
+    chapter: 3,
+    number: 19,
+    fen: '9/4k4/9/9/9/9/9/4c4/3CNC3/3Kc4 b - - 0 1',
+    mateIn: 10,
+    solution: [
+      'e1c1', 'd1d1', 'c1f1', 'd1d1', 'f1d3', 'd1d1', 'e9d9', 'd1d1',
+      'd3d10', 'd1d1', 'd10d8', 'd1d1', 'd9e9', 'd1d1', 'd8f10', 'd1d1',
+      'e9f9', 'd1d1', 'f10f3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-20',
+    chapter: 3,
+    number: 20,
+    fen: '3c3b1/4k4/9/9/9/9/9/3Ac4/3RNC3/3K5 b - - 0 1',
+    mateIn: 8,
+    solution: [
+      'h10e8', 'd1d1', 'e8b6', 'd1d1', 'b6e4', 'd1d1', 'e4g7', 'd1d1',
+      'g7e10', 'd1d1', 'e10h8', 'd1d1', 'h8e6', 'd1d1', 'e6b4',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-21',
+    chapter: 3,
+    number: 21,
+    fen: '5c3/5k3/9/9/9/b8/9/4K2c1/3CNC3/9 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'h3d3', 'e3e3', 'd3f1', 'e3e3', 'a5c8', 'e3e3', 'c8e5', 'e3e3',
+      'e5h7', 'e3e3', 'h7e9', 'e3e3', 'e9g6',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-22',
+    chapter: 3,
+    number: 22,
+    fen: '4k4/4c4/4ac3/9/9/9/9/9/1C1C5/1N1K5 b - - 0 1',
+    mateIn: 6,
+    solution: [
+      'e10f10', 'd1d1', 'f10f9', 'd1d1', 'f8f10', 'd1d1', 'f10f1', 'd1d1',
+      'f1c1', 'd1d1', 'c1a1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-23',
+    chapter: 3,
+    number: 23,
+    fen: '3k5/9/3c5/9/9/9/7b1/b8/1C1C5/1N2K4 b - - 0 1',
+    mateIn: 6,
+    solution: [
+      'a3c6', 'e1d1', 'c6f8', 'd1e1', 'd8h8', 'e1d1', 'h8h1', 'd1e1',
+      'h1c1', 'e1d1', 'c1a1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-24',
+    chapter: 3,
+    number: 24,
+    fen: '4ca3/4kc3/9/9/9/9/3C5/9/3C5/1B1K5 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'f9d9', 'd1d1', 'f10f9', 'd1d1', 'f9f8', 'd1d1', 'd9f9', 'd1d1',
+      'f9f1', 'd1d1', 'f1c1', 'd1d1', 'c1a1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-25',
+    chapter: 3,
+    number: 25,
+    fen: '9/3kc4/3c5/9/9/9/5n3/9/3K5/2CBC4 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'd9d10', 'd2d2', 'd10e10', 'd2d2', 'e10f10', 'd2d2', 'f10f9', 'd2d2',
+      'f9f8', 'd2d2', 'f8e8', 'd2d2', 'f4d5',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-26',
+    chapter: 3,
+    number: 26,
+    fen: '3ak4/4c4/9/9/9/9/9/9/3CC4/3KRAc2 b - - 0 1',
+    mateIn: 11,
+    solution: [
+      'e10f10', 'd1d1', 'f10f9', 'd1d1', 'f9f8', 'd1d1', 'f8e8', 'd1d1',
+      'e9e6', 'd1d1', 'e8e9', 'd1d1', 'e6e10', 'd1d1', 'e9f8', 'd1d1',
+      'e10c10', 'd1d1', 'c10f10', 'd1d1', 'f10f1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-27',
+    chapter: 3,
+    number: 27,
+    fen: '9/4k4/3cc4/9/9/9/6b2/9/2C1C4/2BK5 b - - 0 1',
+    mateIn: 8,
+    solution: [
+      'd8f10', 'd1d1', 'g4e7', 'd1d2', 'e7b5', 'd2d3', 'e9e10', 'd3d3',
+      'f10d10', 'd3d3', 'e10e9', 'd3d3', 'e8e10', 'd3d3', 'b5d8',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-28',
+    chapter: 3,
+    number: 28,
+    fen: '9/3ckc3/9/9/9/9/5n3/3A5/3R5/2CKC4 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'e9f10', 'd1d1', 'f9f2', 'd1d1', 'f2b2', 'd1d1', 'f4g2', 'd1d1',
+      'g2e3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-29',
+    chapter: 3,
+    number: 29,
+    fen: '5k3/5c3/9/9/9/9/2n6/3K5/2C1C4/2Bc5 b - - 0 1',
+    mateIn: 8,
+    solution: [
+      'c4b6', 'd3e3', 'b6d5', 'e3d3', 'd1d4', 'd3e3', 'd4d6', 'e3f3',
+      'd6d3', 'f3f3', 'd3i3', 'f3f3', 'd5f4', 'f3e3', 'f4h3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-30',
+    chapter: 3,
+    number: 30,
+    fen: '4k4/4c4/9/9/9/7b1/9/5K3/1C2C4/1b7 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'e10d10', 'f3f3', 'd10d9', 'f3f3', 'e9c9', 'f3f3', 'h5f8', 'f3f2',
+      'c9f9',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-31',
+    chapter: 3,
+    number: 31,
+    fen: '9/5k3/5c3/9/9/9/9/3K1p3/3A5/2CACc3 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'f8f2', 'd3d3', 'f2a2', 'd3d3', 'a2e2', 'd3d3', 'f9e9', 'd3d3',
+      'f3e3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-32',
+    chapter: 3,
+    number: 32,
+    fen: '9/3c1k3/9/9/9/9/9/3K5/2CNC4/5n3 b - - 0 1',
+    mateIn: 7,
+    solution: [
+      'd9h9', 'd3d3', 'h9e9', 'd3d3', 'f9f8', 'd3d3', 'f8e8', 'd3d3',
+      'f1g3', 'd3d3', 'g3h5', 'd3d3', 'h5f4',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-33',
+    chapter: 3,
+    number: 33,
+    fen: '4k4/9/9/9/9/9/9/3K1p3/2CBCc3/9 b - - 0 1',
+    mateIn: 8,
+    solution: [
+      'f2f10', 'd3d3', 'f10d10', 'd3d3', 'd10h10', 'd3d3', 'e10f10', 'd3d3',
+      'h10e10', 'd3d3', 'f10e9', 'd3d3', 'e10e3', 'd3d3', 'e3g3',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-34',
+    chapter: 3,
+    number: 34,
+    fen: '9/9/3c1k3/9/9/1b7/9/9/2C1C4/3KBp3 b - - 0 1',
+    mateIn: 5,
+    solution: [
+      'd8h8', 'd1d1', 'h8b8', 'd1d1', 'b8b1', 'd1d1', 'b1e1', 'd1d1',
+      'e1i1',
+    ],
+    defence: 'still',
+  },
+  {
+    id: '3-35',
+    chapter: 3,
+    number: 35,
+    fen: '9/4ck3/9/9/9/9/4C4/3KANc2/4C4/1n7 b - - 0 1',
+    mateIn: 12,
+    solution: [
+      'e9g9', 'd3d3', 'g9d9', 'd3d3', 'f9f10', 'd3d3', 'd9d2', 'd3d3',
+      'd2d10', 'd3d3', 'd10g10', 'd3d3', 'f10e10', 'd3d3', 'g10d10', 'd3d3',
+      'd10f10', 'd3d3', 'e10e9', 'd3d3', 'e9f9', 'd3d3', 'f10f3',
+    ],
+    defence: 'still',
   },
 ];
 

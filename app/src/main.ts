@@ -5,7 +5,7 @@ import { explainCandidate, type Insight } from './explain';
 import { setupEditor } from './editor';
 import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
-import { findForcedMate } from './solve';
+import { findForcedMate, findMateAgainstPassing } from './solve';
 import { CHAPTERS, loadSolved, markSolved, onSolution, PUZZLES, type Puzzle } from './puzzles';
 import { connectRelay, DEFAULT_RELAY_URL, normalizeRelayUrl, type RelayStatus } from './relay';
 import { recognizeScreenshot } from './vision';
@@ -823,7 +823,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(r
 function resetPuzzleBoard(puzzle: Puzzle): void {
   puzzleToken += 1;
   game.dispose();
-  game = new Game('mssm', 'mssm', [], puzzle.fen);
+  // Puzzles follow the bikjang rule their source assumes: generals may not be left facing.
+  game = new Game('mssm', 'mssm', [], puzzle.fen, { noBikjang: true });
   future = [];
   selected = null;
 }
@@ -885,6 +886,8 @@ async function puzzleSearch(
   const result = await engine.analyze(game.initialFen, game.uciMoves, {
     movetimeMs,
     multiPv: 1,
+    // The engine does not know the puzzle's bikjang rule; keep its first move legal here.
+    searchMoves: game.legalMoves().map((move) => move.uci),
     onUpdate: (candidates) => {
       latest = candidates[0] ?? latest;
       if (latest && enough(latest)) engine.stop();
@@ -935,8 +938,22 @@ async function puzzleMove(uci: string): Promise<void> {
   const defender = puzzleSide(s.puzzle) === 'han' ? '초' : '한';
   s.message = { text: `${defender} 차례입니다…`, tone: 'muted' };
   render();
-  let reply: string | null;
-  if (engine.ready) {
+  let reply: string | null = null;
+  if (s.puzzle.defence === 'still') {
+    // Cho stands still: the stored reply on the stored line, otherwise a pass. Only a
+    // check off that line makes it look for a move.
+    await sleep(PUZZLE_REPLY_DELAY_MS);
+    if (token !== puzzleToken) return;
+    const played = game.uciMoves;
+    reply = onSolution(s.puzzle, played) ? (s.puzzle.solution[played.length] ?? null) : null;
+    if (!reply && !game.inCheck()) reply = game.passMove()?.uci ?? null;
+    if (!reply && engine.ready) {
+      const cand = await puzzleSearch(PUZZLE_JUDGE_MS);
+      if (token !== puzzleToken) return;
+      reply = cand?.move ?? null;
+    }
+    reply ??= game.legalMoves()[0]?.uci ?? null;
+  } else if (engine.ready) {
     const [cand] = await Promise.all([puzzleSearch(PUZZLE_JUDGE_MS), sleep(PUZZLE_REPLY_DELAY_MS)]);
     if (token !== puzzleToken) return;
     reply = cand?.move ?? null;
@@ -1010,7 +1027,10 @@ async function togglePuzzleAnswer(): Promise<void> {
   const left = s.puzzle.mateIn - puzzleMovesUsed();
   const moves = game.uciMoves;
   let line: string[] | null = null;
-  if (engine.ready) {
+  if (s.puzzle.defence === 'still') {
+    // The engine's idea of a pass does not fit a defender that stands still.
+    line = onSolution(s.puzzle, moves) ? s.puzzle.solution.slice(moves.length) : findMateAgainstPassing(game, left);
+  } else if (engine.ready) {
     s.phase = 'busy';
     s.message = { text: '정답을 찾는 중…', tone: 'muted' };
     render();
@@ -1036,6 +1056,8 @@ async function togglePuzzleAnswer(): Promise<void> {
         if (tail.length === 0) break;
         line = [...line, ...tail];
       }
+      // Drop whatever the puzzle's own rules do not allow from the engine's line.
+      line = line.slice(0, game.lineStatus(line).played);
     }
     s.phase = 'play';
   } else if (onSolution(s.puzzle, moves)) {
@@ -1049,7 +1071,7 @@ async function togglePuzzleAnswer(): Promise<void> {
     s.message = { text: '화살표의 번호 순서가 정답 수순입니다.', tone: 'muted' };
   } else {
     s.message = {
-      text: engine.ready
+      text: engine.ready || s.puzzle.defence === 'still'
         ? '이 국면에서는 남은 수 안에 외통이 없습니다.'
         : '엔진이 준비되면 정답을 볼 수 있습니다.',
       tone: 'error',

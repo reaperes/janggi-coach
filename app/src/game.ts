@@ -137,6 +137,50 @@ export type Outcome =
   | { over: false }
   | { over: true; winner: Side | null; reason: string };
 
+/** The board of a FEN as rows from rank 10 down to rank 1, one letter or null per square. */
+function fenGrid(fen: string): (string | null)[][] {
+  return fen
+    .split(' ')[0]!
+    .split('/')
+    .map((row) => {
+      const cells: (string | null)[] = [];
+      for (const ch of row) {
+        if (/\d/.test(ch)) for (let i = 0; i < Number(ch); i += 1) cells.push(null);
+        else cells.push(ch);
+      }
+      return cells;
+    });
+}
+
+/**
+ * True when `move` leaves the generals on one file with nothing between them (bikjang),
+ * whether a general steps into the other's line or the last piece between them leaves.
+ */
+function facesGenerals(grid: (string | null)[][], move: Move): boolean {
+  const at = (sq: Square) => [10 - sq.rank, sq.file] as const;
+  const [fy, fx] = at(move.from);
+  const [ty, tx] = at(move.to);
+  const piece = (y: number, x: number): string | null => {
+    if (y === ty && x === tx) return grid[fy]![fx] ?? null;
+    if (y === fy && x === fx) return null;
+    return grid[y]![x] ?? null;
+  };
+  let han: readonly [number, number] | null = null;
+  let cho: readonly [number, number] | null = null;
+  for (let y = 0; y < 10; y += 1) {
+    for (let x = 0; x < 9; x += 1) {
+      const p = piece(y, x);
+      if (p === 'k') han = [y, x];
+      else if (p === 'K') cho = [y, x];
+    }
+  }
+  if (!han || !cho || han[1] !== cho[1]) return false;
+  for (let y = Math.min(han[0], cho[0]) + 1; y < Math.max(han[0], cho[0]); y += 1) {
+    if (piece(y, han[1])) return false;
+  }
+  return true;
+}
+
 export class Game {
   private board: Board;
   readonly initialFen: string;
@@ -148,7 +192,17 @@ export class Game {
   private pieceCache: Map<string, Piece> | null = null;
   private legalCache: Move[] | null = null;
 
-  constructor(cho: Setup, han: Setup, moves: string[] = [], customFen: string | null = null) {
+  /** When set, a move that leaves the two generals facing each other is not legal. */
+  private readonly noBikjang: boolean;
+
+  constructor(
+    cho: Setup,
+    han: Setup,
+    moves: string[] = [],
+    customFen: string | null = null,
+    options: { noBikjang?: boolean } = {},
+  ) {
+    this.noBikjang = options.noBikjang === true;
     if (!ffish) throw new Error('규칙 엔진(ffish)이 아직 로드되지 않았습니다.');
     this.choSetup = cho;
     this.hanSetup = han;
@@ -192,7 +246,11 @@ export class Game {
   legalMoves(): Move[] {
     if (this.legalCache) return this.legalCache;
     const raw = this.board.legalMoves().trim();
-    const moves = raw ? raw.split(/\s+/).map(parseUci).filter((m): m is Move => m !== null) : [];
+    let moves = raw ? raw.split(/\s+/).map(parseUci).filter((m): m is Move => m !== null) : [];
+    if (this.noBikjang) {
+      const grid = fenGrid(this.board.fen());
+      moves = moves.filter((move) => !facesGenerals(grid, move));
+    }
     this.legalCache = moves;
     return moves;
   }
