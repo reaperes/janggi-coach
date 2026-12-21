@@ -15,7 +15,8 @@
  * Chapter 3 is different in kind. Cho has no room to move there and the source's lines
  * show Han's moves only, so those puzzles have a `still` defence: Cho answers from the
  * stored line while the user follows it and otherwise passes whenever it is not in check.
- * `solution` is the source's line, read from its diagrams, and `mateIn` its length.
+ * `solution` is the source's line, read from its diagrams and compared with them move by
+ * move, and `mateIn` its length.
  * Problem 31 is the exception: the printed last move would leave Han's general in
  * check, so it carries the shortest legal mate against a passing Cho instead.
  *
@@ -1083,8 +1084,8 @@ export const PUZZLES: Puzzle[] = [
     fen: '5k3/4c4/9/9/9/5b3/9/3C5/4C4/3KRAc2 b - - 0 1',
     mateIn: 13,
     solution: [
-      'f5i3', 'd1d2', 'i3f5', 'd2d1', 'f5i7', 'd1d1', 'f10f9', 'd1d1',
-      'i7g4', 'd1d1', 'f9f8', 'd1d1', 'f8e8', 'd1d1', 'e9e4', 'd1d1',
+      'f5i3', 'd1d2', 'i3f5', 'd2d1', 'f5i7', 'd1d1', 'i7g4', 'd1d1',
+      'f10f9', 'd1d1', 'f9f8', 'd1d1', 'f8e8', 'd1d1', 'e9e4', 'd1d1',
       'e8f8', 'd1d1', 'e4h4', 'd1d1', 'h4f4', 'd1d1', 'f4f10', 'd1d1',
       'f10f1',
     ],
@@ -1314,11 +1315,12 @@ export const PUZZLES: Puzzle[] = [
     chapter: 3,
     number: 35,
     fen: '9/4ck3/9/9/9/9/4C4/3KANc2/4C4/1n7 b - - 0 1',
-    mateIn: 12,
+    mateIn: 13,
     solution: [
       'e9g9', 'd3d3', 'g9d9', 'd3d3', 'f9f10', 'd3d3', 'd9d2', 'd3d3',
-      'd2d10', 'd3d3', 'd10g10', 'd3d3', 'f10e10', 'd3d3', 'g10d10', 'd3d3',
-      'd10f10', 'd3d3', 'e10e9', 'd3d3', 'e9f9', 'd3d3', 'f10f3',
+      'd2d10', 'd3d3', 'f10e10', 'd3d3', 'd10f10', 'd3d3', 'f10f2', 'd3d3',
+      'f2f4', 'd3d3', 'e10f10', 'd3d3', 'f10f9', 'd3d3', 'f4f10', 'd3d3',
+      'f10f3',
     ],
     defence: 'still',
   },
