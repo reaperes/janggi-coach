@@ -8,6 +8,7 @@ A Janggi (Korean chess) practice and coaching app that runs entirely in the brow
 - **Evaluation bar**: every position is evaluated in the background and shown as a Cho/Han bar with the engine's score.
 - **Import from a screenshot**: pick, paste, or drop a screenshot of a game and the position is read in the browser (board and grid detection, colour segmentation, glyph template matching - no server or AI API). The result opens in an editor next to the screenshot so it can be corrected before play starts. Recognition is tuned to one specific app's board and piece design. The same editor can set up any position by hand.
 - **Telegram integration (optional)**: with the relay in `../integrations/telegram-relay` running, a screenshot posted to a Telegram chat opens the import dialog automatically. Tick "텔레그램 연동" in the import card to connect.
+- **Try moves out**: a button freezes the game as it stands and lets moves be tried from the position on the board; the same button then puts everything back as it was.
 - **Play the computer**: continue from the position on the board against the engine at full strength, with a button to swap sides.
 - **Rules**: the `janggimodern` variant of Fairy-Stockfish. Legal moves are judged by `ffish-es6` (WASM), which shares the same code base.
 - **Evaluation trend**: a graph of the evaluation move by move, from the first move on; clicking it jumps to that move. Moves that were never evaluated are filled in with short searches while the engine is idle.

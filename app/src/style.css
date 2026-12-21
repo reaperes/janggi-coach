@@ -200,6 +200,19 @@ select:focus-visible {
   font-size: 18px;
 }
 
+.status-actions {
+  margin-top: 10px;
+}
+
+.badge-trial {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e7edff;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .status-scores {
   font-size: 13px;
   font-variant-numeric: tabular-nums;

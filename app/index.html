@@ -30,7 +30,15 @@
       </section>
 
       <aside class="panel">
-        <div id="status" class="card status"></div>
+        <div class="card status">
+          <div id="status"></div>
+          <div class="row wrap free-only status-actions">
+            <button id="computer-btn" class="btn" type="button" disabled>컴퓨터와 두기</button>
+            <button id="computer-swap" class="btn" type="button" hidden>진영 바꾸기</button>
+            <button id="pass-btn" class="btn" type="button">한수쉼</button>
+            <button id="trial-btn" class="btn" type="button">놓아보기</button>
+          </div>
+        </div>
 
         <div class="card free-only">
           <div class="card-head">
@@ -55,16 +63,6 @@
           </div>
           <p id="engine-status" class="muted">엔진 준비 중…</p>
           <ol id="hint-list" class="hint-list"></ol>
-        </div>
-
-        <div class="card free-only">
-          <h2>대국 진행</h2>
-          <div class="row wrap">
-            <button id="computer-btn" class="btn" type="button" disabled>컴퓨터와 두기</button>
-            <button id="computer-swap" class="btn" type="button" hidden>진영 바꾸기</button>
-            <button id="pass-btn" class="btn" type="button">한수쉼</button>
-          </div>
-          <p id="computer-info" class="muted"></p>
         </div>
 
         <div class="card free-only">

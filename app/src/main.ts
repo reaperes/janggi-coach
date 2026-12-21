@@ -61,8 +61,8 @@ const els = {
   engineStatus: $<HTMLParagraphElement>('#engine-status'),
   computerBtn: $<HTMLButtonElement>('#computer-btn'),
   computerSwap: $<HTMLButtonElement>('#computer-swap'),
-  computerInfo: $<HTMLParagraphElement>('#computer-info'),
   passBtn: $<HTMLButtonElement>('#pass-btn'),
+  trialBtn: $<HTMLButtonElement>('#trial-btn'),
   flipBtn: $<HTMLButtonElement>('#flip-btn'),
   moveList: $<HTMLOListElement>('#move-list'),
   navFirst: $<HTMLButtonElement>('#nav-first'),
@@ -266,6 +266,11 @@ interface PuzzleSession {
   answer: string[] | null;
 }
 let session: PuzzleSession | null = null;
+/**
+ * Set while the user is trying moves out: the game as it stood when trying began, which
+ * leaving puts back untouched. Nothing played meanwhile is stored.
+ */
+let trial: { saved: Saved; computerSide: Side | null } | null = null;
 /** The free-play game set aside while a puzzle is open. */
 let stash: Saved | null = null;
 /** Bumped whenever the puzzle position is replaced, so pending steps for the old one stop. */
@@ -539,8 +544,9 @@ function snapshot(): Saved {
 }
 
 function save(): void {
-  // A puzzle is never stored; a reload comes back to the free-play game.
-  if (session) return;
+  // A puzzle is never stored; a reload comes back to the free-play game. Moves tried out
+  // are not stored either, so a reload comes back to the game they started from.
+  if (session || trial) return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot()));
   } catch {
@@ -635,6 +641,28 @@ function toggleComputer(): void {
   // Continue from the position shown, dropping any moves ahead of it.
   future = [];
   afterPositionChange();
+}
+
+/**
+ * Starts trying moves out from the position on the board, or leaves and puts the game
+ * back exactly as it was when trying began (moves, position in them, board side and
+ * the computer opponent).
+ */
+function toggleTrial(): void {
+  if (session) return;
+  if (!trial) {
+    trial = { saved: snapshot(), computerSide };
+    // Both sides are the user's while trying; the computer can be switched on again.
+    computerSide = null;
+    afterPositionChange(false);
+    return;
+  }
+  const back = trial;
+  trial = null;
+  flipped = back.saved.flipped;
+  computerSide = back.computerSide;
+  startNewGame(back.saved.cho, back.saved.han, back.saved.moves, back.saved.ply, back.saved.fen ?? null);
+  syncSetupPickers();
 }
 
 /**
@@ -810,6 +838,7 @@ function startNewGame(
   // Any new game replaces an open puzzle, including one started by an import.
   session = null;
   stash = null;
+  trial = null;
   puzzleToken += 1;
   game?.dispose();
   game = new Game(cho, han, moves, customFen);
@@ -831,7 +860,9 @@ function resetPuzzleBoard(puzzle: Puzzle): void {
 
 function openPuzzle(puzzle: Puzzle): void {
   pickerChapter = puzzle.chapter;
-  if (!session) stash = snapshot();
+  // A puzzle opened while trying moves out ends that; the game set aside is the real one.
+  if (!session) stash = trial?.saved ?? snapshot();
+  trial = null;
   computerSide = null;
   computerToken += 1;
   computerThinking = false;
@@ -1374,6 +1405,7 @@ function renderStatusCard(): void {
     if (game.inCheck()) headline.append(el('span', 'badge-check', '장군!'));
     if (computerThinking) headline.append(el('span', 'muted', '컴퓨터 생각 중…'));
   }
+  if (trial) headline.append(el('span', 'badge-trial', '놓아보기 중'));
   // Scores and the evaluation would give a mate puzzle away.
   if (session) {
     box.append(headline);
@@ -1459,7 +1491,6 @@ function renderHints(): void {
 
   els.hintList.replaceChildren();
   const turn = game.turn;
-  const opponent: Side = turn === 'cho' ? 'han' : 'cho';
   for (const cand of hint) {
     const line = game.describeLine(cand.pv, LINE_PLIES);
     if (line.length === 0) continue;
@@ -1489,14 +1520,7 @@ function renderHints(): void {
       el('strong', '', line[0]),
       el('span', 'hint-score', formatScore(cand, turn)),
     );
-    // The expected line, numbered in playing order to match the arrows on the board.
-    const steps = el('ol', 'hint-steps');
-    line.forEach((text, i) => {
-      const side = i % 2 === 0 ? turn : opponent;
-      const step = el('li', `hint-step ${sideColorClass(side)}`);
-      step.append(el('span', 'hint-step-no', String(i + 1)), el('span', '', text));
-      steps.append(step);
-    });
+    // The expected line itself is only drawn on the board, as numbered arrows.
     item.append(head);
     // Why this move: shown for the selected candidate, once it has been worked out.
     if (rank === selectedHint) {
@@ -1514,7 +1538,6 @@ function renderHints(): void {
         item.append(el('p', 'hint-why-pending muted', '해설을 준비하는 중…'));
       }
     }
-    item.append(steps);
     els.hintList.append(item);
     if (refocus === item.dataset.rank) item.focus();
   }
@@ -1686,14 +1709,8 @@ function render(): void {
   els.computerBtn.disabled = !playing && (!engine.ready || outcome.over);
   els.computerSwap.hidden = !playing;
   els.computerSwap.disabled = outcome.over;
-  if (computerSide) {
-    const mine: Side = computerSide === 'cho' ? 'han' : 'cho';
-    els.computerInfo.textContent = `나는 ${SIDE_NAME[mine]}, 컴퓨터는 ${SIDE_NAME[computerSide]}입니다. 컴퓨터 차례가 되면 자동으로 둡니다.`;
-  } else {
-    els.computerInfo.textContent = engine.ready
-      ? `지금 국면에서 이어서 둡니다. 지금 둘 차례인 ${game.turn === 'cho' ? '초를' : '한을'} 내가 맡습니다.`
-      : '엔진이 준비되면 쓸 수 있습니다.';
-  }
+  els.trialBtn.textContent = trial ? '돌아가기' : '놓아보기';
+  els.trialBtn.classList.toggle('btn-on', trial !== null);
   const navBusy = session?.phase === 'busy';
   els.navFirst.disabled = els.navBack.disabled = navBusy || game.history.length === 0;
   els.navForward.disabled = els.navLast.disabled = navBusy || future.length === 0;
@@ -1910,6 +1927,7 @@ function bindEvents(): void {
     if (pass) playMove(pass.uci);
   });
   els.computerBtn.addEventListener('click', toggleComputer);
+  els.trialBtn.addEventListener('click', toggleTrial);
   els.computerSwap.addEventListener('click', () => {
     if (!computerSide) return;
     computerSide = computerSide === 'cho' ? 'han' : 'cho';
