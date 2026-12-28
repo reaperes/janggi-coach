@@ -21,7 +21,19 @@ use telegram::{Client, Message, Update};
 /// Posts older than this when they reach the relay are skipped. Telegram keeps undelivered
 /// updates for a day, and replaying yesterday's screenshots on startup would be a surprise.
 const MAX_POST_AGE_SECS: i64 = 5 * 60;
-const RETRY_DELAY: Duration = Duration::from_secs(5);
+/// Wait before the first retry of a failed poll; it doubles with each failure in a row.
+const RETRY_DELAY_MIN: Duration = Duration::from_secs(1);
+/// The wait between retries never grows past this.
+const RETRY_DELAY_MAX: Duration = Duration::from_secs(15);
+
+/// The wait after a failed poll, given the wait used after the one before it (`None` when
+/// the previous poll succeeded): 1 s, 2 s, 4 s, 8 s, then 15 s for as long as it keeps failing.
+fn next_retry_delay(previous: Option<Duration>) -> Duration {
+    match previous {
+        None => RETRY_DELAY_MIN,
+        Some(delay) => (delay * 2).min(RETRY_DELAY_MAX),
+    }
+}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -96,12 +108,15 @@ async fn handle_update(update: Update, config: &Config, client: &Client, state: 
     );
 }
 
-/// Long-polls Telegram forever, retrying after errors.
+/// Long-polls Telegram forever, retrying after errors with a growing wait (see
+/// `next_retry_delay`). One successful poll puts the wait back to its start.
 async fn poll(config: Config, client: Client, state: Arc<AppState>) {
     let mut offset = None;
+    let mut retry_delay: Option<Duration> = None;
     loop {
         match client.get_updates(offset).await {
             Ok(updates) => {
+                retry_delay = None;
                 for update in updates {
                     // Acknowledge by asking for the next id on the following poll.
                     offset = Some(update.update_id + 1);
@@ -117,7 +132,10 @@ async fn poll(config: Config, client: Client, state: Arc<AppState>) {
                 } else {
                     eprintln!("Could not get updates: {err}");
                 }
-                tokio::time::sleep(RETRY_DELAY).await;
+                let delay = next_retry_delay(retry_delay);
+                retry_delay = Some(delay);
+                eprintln!("  Trying again in {} s.", delay.as_secs());
+                tokio::time::sleep(delay).await;
             }
         }
     }
@@ -182,5 +200,22 @@ async fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_doubles_up_to_the_cap() {
+        let mut delay = None;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            let next = next_retry_delay(delay);
+            seen.push(next.as_secs());
+            delay = Some(next);
+        }
+        assert_eq!(seen, [1, 2, 4, 8, 15, 15, 15]);
     }
 }
