@@ -4,11 +4,12 @@ Watches a Telegram chat and hands every screenshot posted there to the janggi-co
 (`../../app`), which then opens its "import from screenshot" dialog on it automatically.
 
 ```
-Telegram channel --(Bot API, long polling)--> telegram-relay --(SSE + HTTP on 127.0.0.1)--> web app
+Telegram channel --(Bot API, long polling)--> telegram-relay --(SSE + HTTP on 127.0.0.1)--> web server (/relay) --> web app
 ```
 
-The bot token stays inside this program. The web app only talks to the relay's local HTTP
-server, so nothing secret ends up in the browser.
+The bot token stays inside this program. The web app reaches the relay's local
+HTTP server through its own web server, which passes `/relay/*` on, so nothing secret ends up
+in the browser and the relay needs no public address.
 
 ## Setup
 
@@ -48,8 +49,10 @@ Read from the environment, or from a `.env` file in the directory the relay is s
 | `RELAY_LISTEN` | `127.0.0.1:8787` | Address the local HTTP server binds to |
 | `APP_ORIGINS` | `http://localhost:5173`, `:4173` and the `127.0.0.1` forms | Web app origins allowed to read from the relay |
 
-If the app runs on another origin (a different port or a deployed URL), add it to
-`APP_ORIGINS`, and set the relay address in the app's "중계 주소" field if it is not the default.
+`APP_ORIGINS` only matters when the browser talks to the relay directly instead of through the
+web server's `/relay`. In that case add the app's origin there and put the relay's address in
+the app's "중계 주소" field. To use the app from another machine, see "Opening it from other
+machines" in `../../app/README.md`.
 
 ## HTTP API
 

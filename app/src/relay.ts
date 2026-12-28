@@ -7,14 +7,18 @@
  * the browser; only the relay talks to Telegram.
  */
 
-export const DEFAULT_RELAY_URL = 'http://127.0.0.1:8787';
+/** The web server passes /relay on to the relay (see vite.config.ts). */
+export const DEFAULT_RELAY_URL = `${window.location.origin}/relay`;
+
+/** Waits between attempts to reopen a stream the browser gave up on, the last one repeating. */
+const REOPEN_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 
 export type RelayStatus =
-  /** Trying to reach the relay (also while the browser retries after a drop). */
+  /** Trying to reach the relay for the first time. */
   | { kind: 'connecting' }
   /** Connected. `relaying` is false when the relay has no chat configured yet. */
   | { kind: 'connected'; relaying: boolean }
-  /** The relay cannot be reached right now; the browser keeps retrying. */
+  /** The relay cannot be reached right now; it keeps being retried. */
   | { kind: 'unreachable' };
 
 export interface RelayHandlers {
@@ -37,10 +41,13 @@ export function normalizeRelayUrl(raw: string): string | null {
 /** Starts listening to the relay. Call the returned function to stop. */
 export function connectRelay(baseUrl: string, handlers: RelayHandlers): () => void {
   let closed = false;
+  let source: EventSource | null = null;
+  let reopenTimer: number | undefined;
+  let failures = 0;
   handlers.onStatus({ kind: 'connecting' });
-  const source = new EventSource(`${baseUrl}/events`);
 
-  source.addEventListener('hello', (ev) => {
+  const onHello = (ev: Event): void => {
+    failures = 0;
     let relaying = true;
     try {
       relaying = (JSON.parse((ev as MessageEvent<string>).data) as { relaying?: boolean }).relaying !== false;
@@ -48,9 +55,9 @@ export function connectRelay(baseUrl: string, handlers: RelayHandlers): () => vo
       // An unreadable greeting still means the relay is there.
     }
     handlers.onStatus({ kind: 'connected', relaying });
-  });
+  };
 
-  source.addEventListener('screenshot', (ev) => {
+  const onScreenshot = (ev: Event): void => {
     void (async () => {
       try {
         const { url } = JSON.parse((ev as MessageEvent<string>).data) as { url: string };
@@ -64,15 +71,29 @@ export function connectRelay(baseUrl: string, handlers: RelayHandlers): () => vo
         }
       }
     })();
-  });
-
-  // EventSource reconnects by itself; this only reports that the link is down meanwhile.
-  source.onerror = () => {
-    if (!closed) handlers.onStatus({ kind: 'unreachable' });
   };
+
+  const open = (): void => {
+    const opened = new EventSource(`${baseUrl}/events`);
+    source = opened;
+    opened.addEventListener('hello', onHello);
+    opened.addEventListener('screenshot', onScreenshot);
+    // EventSource reconnects by itself after a dropped connection, but gives up for good on
+    // an HTTP error, which is what a proxy or tunnel answers while the relay is down.
+    opened.onerror = () => {
+      if (closed) return;
+      handlers.onStatus({ kind: 'unreachable' });
+      if (opened.readyState !== EventSource.CLOSED) return;
+      const delay = REOPEN_DELAYS_MS[Math.min(failures, REOPEN_DELAYS_MS.length - 1)];
+      failures += 1;
+      reopenTimer = window.setTimeout(open, delay);
+    };
+  };
+  open();
 
   return () => {
     closed = true;
-    source.close();
+    window.clearTimeout(reopenTimer);
+    source?.close();
   };
 }

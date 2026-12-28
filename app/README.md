@@ -55,6 +55,47 @@ Cross-Origin-Embedder-Policy: require-corp
 - Hosts where headers cannot be changed (GitHub Pages, etc.) need a workaround such as `coi-serviceworker`.
 - `public/engine/` and the NNUE file are not committed. `pnpm install` restores them before a build.
 
+### Opening it from other machines (Cloudflare Tunnel)
+
+The browser only needs to reach this web server: `pnpm dev` and `pnpm preview` pass `/relay/*` on to the Telegram relay at `127.0.0.1:8787`, and the app uses `<its own address>/relay` by default. The page has to be opened over HTTPS (or on `localhost`), otherwise the browser withholds SharedArrayBuffer and the engine does not start.
+
+Use a named tunnel. Quick tunnels (`*.trycloudflare.com`) do not carry Server-Sent Events, so the app opens but the relay's announcements never arrive. A named tunnel needs a Cloudflare account and a domain on it.
+
+1. On the server, create the tunnel and point a host name at it:
+
+   ```bash
+   cloudflared tunnel login
+   cloudflared tunnel create janggi
+   cloudflared tunnel route dns janggi janggi.example.com
+   ```
+
+2. Write `~/.cloudflared/config.yml` with the id printed by `create`:
+
+   ```yaml
+   tunnel: <TUNNEL-ID>
+   credentials-file: /home/<user>/.cloudflared/<TUNNEL-ID>.json
+   ingress:
+     - hostname: janggi.example.com
+       service: http://127.0.0.1:4173
+     - service: http_status:404
+   ```
+
+3. Allow the host name in `app/.env.local` (see `.env.example`):
+
+   ```bash
+   APP_ALLOWED_HOSTS=janggi.example.com
+   ```
+
+4. Start the relay, the app and the tunnel:
+
+   ```bash
+   (cd integrations/telegram-relay && cargo run --release)
+   (cd app && pnpm build && pnpm preview --host 127.0.0.1)
+   cloudflared tunnel run janggi
+   ```
+
+The relay has no login, so anyone who can open the app can read the kept screenshots. Put a Cloudflare Access policy on the host name to limit who can.
+
 ## License
 
 Fairy-Stockfish and ffish-es6 are GPL-3.0, so this app must also be distributed under GPL-3.0 terms.

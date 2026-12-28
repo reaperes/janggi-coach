@@ -1768,6 +1768,8 @@ function firstImage(files: FileList | null | undefined): File | null {
 }
 
 const RELAY_STORAGE_KEY = 'janggi-coach:relay';
+/** The default address stored by versions that reached the relay directly (no `v` field). */
+const OLD_DEFAULT_RELAY_URL = 'http://127.0.0.1:8787';
 /** Stops the current relay connection, when there is one. */
 let disconnectRelay: (() => void) | null = null;
 
@@ -1802,7 +1804,9 @@ function applyRelaySettings(): void {
   const enabled = els.relayToggle.checked;
   const typed = els.relayUrl.value.trim() || DEFAULT_RELAY_URL;
   try {
-    localStorage.setItem(RELAY_STORAGE_KEY, JSON.stringify({ enabled, url: typed }));
+    // The default is stored as empty, so it follows the address the app is opened under.
+    const url = typed === DEFAULT_RELAY_URL ? '' : typed;
+    localStorage.setItem(RELAY_STORAGE_KEY, JSON.stringify({ v: 2, enabled, url }));
   } catch {
     // The setting just will not be remembered.
   }
@@ -1812,7 +1816,7 @@ function applyRelaySettings(): void {
   }
   const url = normalizeRelayUrl(typed);
   if (!url) {
-    showRelayStatus('중계 주소가 올바르지 않습니다. http://127.0.0.1:8787 같은 형식이어야 합니다.', 'error');
+    showRelayStatus(`중계 주소가 올바르지 않습니다. ${DEFAULT_RELAY_URL} 같은 형식이어야 합니다.`, 'error');
     return;
   }
   disconnectRelay = connectRelay(url, {
@@ -1827,14 +1831,17 @@ function applyRelaySettings(): void {
 }
 
 function bindRelayEvents(): void {
-  let saved: { enabled?: unknown; url?: unknown } = {};
+  let saved: { v?: unknown; enabled?: unknown; url?: unknown } = {};
   try {
     saved = JSON.parse(localStorage.getItem(RELAY_STORAGE_KEY) ?? '{}') as typeof saved;
   } catch {
     // Start from the defaults.
   }
   els.relayToggle.checked = saved.enabled === true;
-  els.relayUrl.value = typeof saved.url === 'string' && saved.url ? saved.url : DEFAULT_RELAY_URL;
+  const savedUrl = typeof saved.url === 'string' ? saved.url : '';
+  const isOldDefault = saved.v === undefined && savedUrl === OLD_DEFAULT_RELAY_URL;
+  els.relayUrl.placeholder = DEFAULT_RELAY_URL;
+  els.relayUrl.value = isOldDefault || !savedUrl ? DEFAULT_RELAY_URL : savedUrl;
   els.relayToggle.addEventListener('change', applyRelaySettings);
   els.relayUrl.addEventListener('change', applyRelaySettings);
   applyRelaySettings();
