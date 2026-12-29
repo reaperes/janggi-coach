@@ -21,6 +21,8 @@ import {
 const STORAGE_KEY = 'janggi-coach:v1';
 /** Whether hints are shown for every position without pressing the button. */
 const AUTO_HINT_STORAGE_KEY = 'janggi-coach:auto-hint';
+/** Whether those hints are limited to the user's own turns. */
+const MINE_HINT_STORAGE_KEY = 'janggi-coach:auto-hint-mine';
 const MULTI_PV = 3;
 /** How many moves of a hint's expected line are drawn on the board. */
 const LINE_PLIES = 16;
@@ -71,6 +73,7 @@ const els = {
   trendReadout: $<HTMLSpanElement>('#trend-readout'),
   trendPlot: $<HTMLDivElement>('#trend-plot'),
   hintAuto: $<HTMLInputElement>('#hint-auto'),
+  hintMine: $<HTMLInputElement>('#hint-mine'),
   relayUrl: $<HTMLInputElement>('#relay-url'),
   relayStatus: $<HTMLParagraphElement>('#relay-status'),
   editBtn: $<HTMLButtonElement>('#edit-btn'),
@@ -575,7 +578,7 @@ function afterPositionChange(byPlay = true): void {
   if (shouldComputerMove(byPlay)) startComputerMove();
   else scheduleEval();
   // With "always show" on, every new position gets its hint without a press.
-  if (els.hintAuto.checked && !session) requestHint();
+  if (wantsAutoHint()) requestHint();
   save();
   render();
 }
@@ -1113,6 +1116,17 @@ function requestHint(): void {
   // Already on its way, or about to start right after the quick evaluation.
   if (running || evalRunning) return;
   void startDeepSearch(movetimeMs);
+}
+
+/**
+ * Whether the position on the board gets its hint without a press. "Only my turns" goes by
+ * the side the user plays: the one the computer does not have, or the one at the bottom.
+ */
+function wantsAutoHint(): boolean {
+  if (session || !els.hintAuto.checked) return false;
+  if (!els.hintMine.checked) return true;
+  const mine: Side = computerSide ? (computerSide === 'cho' ? 'han' : 'cho') : flipped ? 'han' : 'cho';
+  return game.turn === mine;
 }
 
 /**
@@ -1802,16 +1816,28 @@ function bindEvents(): void {
   els.trendPlot.addEventListener('click', (event) => goTo(trendPlyAt(event.clientX)));
   try {
     els.hintAuto.checked = localStorage.getItem(AUTO_HINT_STORAGE_KEY) === '1';
+    els.hintMine.checked = localStorage.getItem(MINE_HINT_STORAGE_KEY) === '1';
   } catch {
     // Starts switched off when storage is unavailable.
   }
+  els.hintMine.disabled = !els.hintAuto.checked;
   els.hintAuto.addEventListener('change', () => {
+    els.hintMine.disabled = !els.hintAuto.checked;
     try {
       localStorage.setItem(AUTO_HINT_STORAGE_KEY, els.hintAuto.checked ? '1' : '0');
     } catch {
       // Carry on without saving when storage is unavailable.
     }
-    if (els.hintAuto.checked && !session) requestHint();
+    if (wantsAutoHint()) requestHint();
+  });
+  els.hintMine.addEventListener('change', () => {
+    try {
+      localStorage.setItem(MINE_HINT_STORAGE_KEY, els.hintMine.checked ? '1' : '0');
+    } catch {
+      // Carry on without saving when storage is unavailable.
+    }
+    if (wantsAutoHint()) requestHint();
+    else hideHint();
   });
   els.menuPlay.addEventListener('click', closePuzzle);
   els.menuPuzzle.addEventListener('click', () => {
@@ -1852,6 +1878,11 @@ function bindEvents(): void {
     syncSetupPickers();
     save();
     render();
+    // Turning the board changes which side counts as the user's.
+    if (els.hintAuto.checked && els.hintMine.checked && !computerSide) {
+      if (wantsAutoHint()) requestHint();
+      else hideHint();
+    }
   });
   els.newBtn.addEventListener('click', () => {
     if (game.history.length + future.length > 0 && !confirm('지금 대국을 지우고 새로 시작할까요?')) return;

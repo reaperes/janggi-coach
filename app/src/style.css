@@ -716,6 +716,11 @@ select:focus-visible {
   cursor: pointer;
 }
 
+.hint-auto:has(input:disabled) {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .relay-toggle {
   display: flex;
   align-items: center;
