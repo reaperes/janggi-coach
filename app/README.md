@@ -9,6 +9,7 @@ A Janggi (Korean chess) practice and coaching app that runs entirely in the brow
 - **Import from a screenshot**: pick, paste, or drop a screenshot of a game and the position is read in the browser (board and grid detection, colour segmentation, glyph template matching - no server or AI API). The result opens in an editor next to the screenshot so it can be corrected before play starts. Recognition is tuned to one specific app's board and piece design. The same editor can set up any position by hand.
 - **Telegram integration (optional)**: with the relay in `../integrations/telegram-relay` running, a screenshot posted to a Telegram chat opens the import dialog automatically. Tick "텔레그램 연동" in the import card to connect.
 - **Try moves out**: a button freezes the game as it stands and lets moves be tried from the position on the board; the same button then puts everything back as it was.
+- **Mate puzzles**: 124 positions in three chapters, opened from the menu on top. The user plays both sides within a fixed number of moves, and the line is judged once it ends: Han has to keep a forced mate throughout and Cho has to hold out as long as it can. Every right line was worked out beforehand (`scripts/mate-lines.c`), so no engine is needed.
 - **Play the computer**: continue from the position on the board against the engine at full strength, with a button to swap sides.
 - **Rules**: the `janggimodern` variant of Fairy-Stockfish. Legal moves are judged by `ffish-es6` (WASM), which shares the same code base.
 - **Evaluation trend**: a graph of the evaluation move by move, from the first move on; clicking it jumps to that move. Moves that were never evaluated are filled in with short searches while the engine is idle.
@@ -37,8 +38,11 @@ pnpm build && pnpm preview   # check the static build
 | `src/vision.ts` | Screenshot recognition: board, grid, pieces, orientation, last-move glow |
 | `src/glyph-templates.ts` | Piece glyph templates generated from reference screenshots |
 | `src/editor.ts` | Position editor dialog for checking and fixing a position |
+| `src/puzzles.ts` | Puzzle positions, judging a line, solved list |
+| `src/puzzle-lines.ts` | Every right line of each puzzle (generated) |
 | `src/relay.ts` | Client for the Telegram relay (Server-Sent Events + image download) |
 | `src/main.ts` | UI state and event wiring (hints and their cache, evaluation, computer play) |
+| `scripts/mate-lines.c` | Finds every right line of a puzzle by exhaustive search |
 | `scripts/setup-engine.mjs` | Copies engine files and downloads the NNUE (`pnpm setup:engine`) |
 
 ## Deployment

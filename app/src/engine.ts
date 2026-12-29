@@ -31,8 +31,6 @@ export interface Candidate {
 
 export interface AnalyzeOptions {
   movetimeMs: number;
-  /** Restricts the first move of the search to these moves. */
-  searchMoves?: string[];
   multiPv: number;
   onUpdate?: (candidates: Candidate[]) => void;
 }
@@ -217,8 +215,7 @@ export class Engine {
           sf.postMessage(`setoption name MultiPV value ${opts.multiPv}`);
           const moveList = moves.length ? ` moves ${moves.join(' ')}` : '';
           sf.postMessage(`position fen ${fen}${moveList}`);
-          const only = opts.searchMoves?.length ? ` searchmoves ${opts.searchMoves.join(' ')}` : '';
-          sf.postMessage(`go movetime ${opts.movetimeMs}${only}`);
+          sf.postMessage(`go movetime ${opts.movetimeMs}`);
         }),
     );
     this.running = run.catch(() => undefined);

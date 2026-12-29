@@ -5,8 +5,7 @@ import { explainCandidate, type Insight } from './explain';
 import { setupEditor } from './editor';
 import { fenPieces, fenTurn, Game, loadRules, validatePosition } from './game';
 import { isPass, parseUci, sameSquare } from './notation';
-import { findForcedMate, findMateAgainstPassing } from './solve';
-import { CHAPTERS, loadSolved, markSolved, onSolution, PUZZLES, type Puzzle } from './puzzles';
+import { CHAPTERS, followLine, loadSolved, markSolved, PUZZLES, type Puzzle } from './puzzles';
 import { connectRelay, DEFAULT_RELAY_URL, normalizeRelayUrl, type RelayStatus } from './relay';
 import { recognizeScreenshot } from './vision';
 import {
@@ -40,12 +39,6 @@ const EVAL_MOVETIME_MS = 800;
 const EVAL_BAR_SCALE = 300;
 /** Thinking time per computer move. The engine always plays at full strength. */
 const COMPUTER_MOVETIME_MS = 1000;
-/** Longest search for the defender's reply or a hint in a puzzle. */
-const PUZZLE_JUDGE_MS = 1500;
-/** Longest search for the answer line of a puzzle. */
-const PUZZLE_ANSWER_MS = 4000;
-/** Shortest pause before the defender's reply. */
-const PUZZLE_REPLY_DELAY_MS = 650;
 
 function $<T extends Element>(selector: string): T {
   const el = document.querySelector<T>(selector);
@@ -252,13 +245,13 @@ let computerToken = 0;
 type PuzzleTone = 'muted' | 'ok' | 'error';
 
 /**
- * A mate puzzle in progress (see puzzles.ts). The user plays Han and the defence answers
- * by itself; the free-play tools are hidden until the puzzle is closed.
+ * A mate puzzle in progress (see puzzles.ts). The user plays both sides and the line is
+ * judged once it ends; the free-play tools are hidden until the puzzle is closed.
  */
 interface PuzzleSession {
   puzzle: Puzzle;
-  /** play: waiting for the user. busy: checking a move, replying or replaying. done: finished. */
-  phase: 'play' | 'busy' | 'done';
+  /** play: waiting for a move. done: the line has ended and is judged. */
+  phase: 'play' | 'done';
   message: { text: string; tone: PuzzleTone };
   /** True once the answer has been played out; solving it afterwards does not count. */
   revealed: boolean;
@@ -273,8 +266,6 @@ let session: PuzzleSession | null = null;
 let trial: { saved: Saved; computerSide: Side | null } | null = null;
 /** The free-play game set aside while a puzzle is open. */
 let stash: Saved | null = null;
-/** Bumped whenever the puzzle position is replaced, so pending steps for the old one stop. */
-let puzzleToken = 0;
 let solvedPuzzles = new Set<string>();
 /** The chapter whose puzzles the picker lists. */
 let pickerChapter: number | null = null;
@@ -818,7 +809,7 @@ function onSquareClick(sq: Square): void {
       .legalMoves()
       .find((m) => !isPass(m) && sameSquare(m.from, from) && sameSquare(m.to, sq));
     if (move) {
-      if (session) void puzzleMove(move.uci);
+      if (session) puzzleMove(move.uci);
       else playMove(move.uci);
       return;
     }
@@ -839,7 +830,6 @@ function startNewGame(
   session = null;
   stash = null;
   trial = null;
-  puzzleToken += 1;
   game?.dispose();
   game = new Game(cho, han, moves, customFen);
   future = [];
@@ -847,10 +837,7 @@ function startNewGame(
   goTo(ply);
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
-
 function resetPuzzleBoard(puzzle: Puzzle): void {
-  puzzleToken += 1;
   game.dispose();
   // Puzzles follow the bikjang rule their source assumes: generals may not be left facing.
   game = new Game('mssm', 'mssm', [], puzzle.fen, { noBikjang: true });
@@ -883,11 +870,8 @@ function openPuzzle(puzzle: Puzzle): void {
 
 function retryPuzzle(): void {
   if (!session) return;
-  engine.stop();
-  session.phase = 'play';
-  session.message = PUZZLE_PROMPT;
-  session.answer = null;
   resetPuzzleBoard(session.puzzle);
+  settlePuzzle(session);
   render();
 }
 
@@ -905,28 +889,6 @@ function closePuzzle(): void {
   syncSetupPickers();
 }
 
-/**
- * Searches the puzzle position and stops as soon as the result is good enough (by default
- * any forced mate); otherwise the search runs for the whole time allowed.
- */
-async function puzzleSearch(
-  movetimeMs: number,
-  enough: (cand: Candidate) => boolean = (cand) => cand.score.type === 'mate',
-): Promise<Candidate | null> {
-  let latest: Candidate | null = null;
-  const result = await engine.analyze(game.initialFen, game.uciMoves, {
-    movetimeMs,
-    multiPv: 1,
-    // The engine does not know the puzzle's bikjang rule; keep its first move legal here.
-    searchMoves: game.legalMoves().map((move) => move.uci),
-    onUpdate: (candidates) => {
-      latest = candidates[0] ?? latest;
-      if (latest && enough(latest)) engine.stop();
-    },
-  });
-  return result.candidates[0] ?? latest;
-}
-
 const isCheckmate = () => game.inCheck() && game.legalMoves().length === 0;
 
 /** Moves the user has made in the puzzle position on the board. */
@@ -935,178 +897,84 @@ const puzzleMovesUsed = () => Math.ceil(game.history.length / 2);
 const PUZZLE_MATED = '거꾸로 외통을 당했습니다.';
 const PUZZLE_FAILED = '주어진 수 안에 외통을 만들지 못했습니다.';
 
+/** True when the line on the board is over: a finished game, or no attacking moves left. */
+function puzzleLineEnded(puzzle: Puzzle): boolean {
+  return (
+    game.outcome().over ||
+    isCheckmate() ||
+    (puzzleMovesUsed() >= puzzle.mateIn && game.turn !== puzzleSide(puzzle))
+  );
+}
+
+/** The verdict on a finished line: a mate only counts when neither side strayed on the way. */
+function judgePuzzleLine(puzzle: Puzzle): PuzzleSession['message'] {
+  const attacker = puzzleSide(puzzle);
+  if (!isCheckmate()) return { text: `오답입니다. ${PUZZLE_FAILED}`, tone: 'error' };
+  if (game.turn === attacker) return { text: `오답입니다. ${PUZZLE_MATED}`, tone: 'error' };
+  const { strayed } = followLine(puzzle, game.uciMoves);
+  if (strayed === null) return { text: '정답입니다!', tone: 'ok' };
+  return {
+    text:
+      strayed % 2 === 0
+        ? `오답입니다. ${strayed + 1}번째 수는 상대가 잘 막으면 주어진 수 안에 외통이 되지 않습니다.`
+        : `오답입니다. ${strayed + 1}번째 수보다 ${attacker === 'han' ? '초가' : '한이'} 더 오래 버티는 수가 있습니다.`,
+    tone: 'error',
+  };
+}
+
+/** Sets the phase and the message for the position on the board. */
+function settlePuzzle(s: PuzzleSession): void {
+  const ended = puzzleLineEnded(s.puzzle);
+  s.phase = ended ? 'done' : 'play';
+  s.message = ended ? judgePuzzleLine(s.puzzle) : PUZZLE_PROMPT;
+  s.answer = null;
+  selected = null;
+}
+
 /**
- * Plays the user's move in a puzzle and lets the engine answer it. Nothing is said about
- * whether the move was right: the user simply has `mateIn` moves to deliver the mate.
+ * Plays a move in a puzzle, for whichever side is to move. Nothing is said about whether
+ * it was right until the line ends.
  */
-async function puzzleMove(uci: string): Promise<void> {
+function puzzleMove(uci: string): void {
   const s = session;
   if (!s || s.phase !== 'play' || !game.play(uci)) return;
-  const token = puzzleToken;
   // A new move replaces whatever was ahead of this position.
   future = [];
-  s.phase = 'busy';
-  s.answer = null;
-  selected = null;
-
-  if (isCheckmate()) {
-    s.phase = 'done';
-    if (!s.revealed) {
-      markSolved(s.puzzle.id);
-      solvedPuzzles = loadSolved();
-    }
-    s.message = { text: '외통입니다! 문제를 풀었습니다.', tone: 'ok' };
-    render();
-    return;
-  }
-  if (game.outcome().over || puzzleMovesUsed() >= s.puzzle.mateIn) {
-    s.phase = 'done';
-    s.message = { text: PUZZLE_FAILED, tone: 'error' };
-    render();
-    return;
-  }
-
-  const defender = puzzleSide(s.puzzle) === 'han' ? '초' : '한';
-  s.message = { text: `${defender} 차례입니다…`, tone: 'muted' };
-  render();
-  let reply: string | null = null;
-  if (s.puzzle.defence === 'still') {
-    // Cho stands still: the stored reply on the stored line, otherwise a pass. Only a
-    // check off that line makes it look for a move.
-    await sleep(PUZZLE_REPLY_DELAY_MS);
-    if (token !== puzzleToken) return;
-    const played = game.uciMoves;
-    reply = onSolution(s.puzzle, played) ? (s.puzzle.solution[played.length] ?? null) : null;
-    if (!reply && !game.inCheck()) reply = game.passMove()?.uci ?? null;
-    if (!reply && engine.ready) {
-      const cand = await puzzleSearch(PUZZLE_JUDGE_MS);
-      if (token !== puzzleToken) return;
-      reply = cand?.move ?? null;
-    }
-    reply ??= game.legalMoves()[0]?.uci ?? null;
-  } else if (engine.ready) {
-    const [cand] = await Promise.all([puzzleSearch(PUZZLE_JUDGE_MS), sleep(PUZZLE_REPLY_DELAY_MS)]);
-    if (token !== puzzleToken) return;
-    reply = cand?.move ?? null;
-  } else {
-    // Without the engine only the printed line can be followed, with its printed replies.
-    const moves = game.uciMoves;
-    reply = onSolution(s.puzzle, moves) ? (s.puzzle.solution[moves.length] ?? null) : null;
-    await sleep(PUZZLE_REPLY_DELAY_MS);
-    if (token !== puzzleToken) return;
-    if (!reply) {
-      game.undo();
-      s.phase = 'play';
-      s.message = { text: '엔진이 준비되면 이 수를 둘 수 있습니다. 잠시 뒤에 다시 두어 주세요.', tone: 'error' };
-      render();
-      return;
-    }
-  }
-  if (reply) game.play(reply);
-  if (game.outcome().over) {
-    s.phase = 'done';
-    s.message = { text: isCheckmate() ? PUZZLE_MATED : PUZZLE_FAILED, tone: 'error' };
-  } else {
-    s.phase = 'play';
-    s.message = { text: '이어서 두세요.', tone: 'muted' };
+  settlePuzzle(s);
+  if (s.message.tone === 'ok' && !s.revealed) {
+    markSolved(s.puzzle.id);
+    solvedPuzzles = loadSolved();
   }
   render();
 }
 
-/**
- * Steps through the moves of a puzzle like the move list of a game, but only stops where
- * the user is to move (or at the very end), since the defence is not the user's to play.
- */
+/** Steps through the moves of a puzzle like the move list of a game. */
 function puzzleGoTo(ply: number): void {
-  const s = session;
-  if (!s || s.phase === 'busy') return;
-  const here = game.history.length;
-  const total = here + future.length;
-  let target = Math.max(0, Math.min(ply, total));
-  // The user moves on even plies; round away from the current position.
-  if (target % 2 === 1 && target !== total) target += target > here ? 1 : -1;
-  if (!moveTo(target)) return;
-  s.answer = null;
-  selected = null;
-  if (isCheckmate() && game.turn !== puzzleSide(s.puzzle)) {
-    s.phase = 'done';
-    s.message = { text: '외통으로 끝난 국면입니다.', tone: 'ok' };
-  } else if (game.outcome().over || game.turn !== puzzleSide(s.puzzle)) {
-    s.phase = 'done';
-    s.message = { text: isCheckmate() ? PUZZLE_MATED : PUZZLE_FAILED, tone: 'error' };
-  } else {
-    s.phase = 'play';
-    s.message = game.history.length === 0 ? PUZZLE_PROMPT : { text: '이어서 두세요.', tone: 'muted' };
-  }
+  if (!session || !moveTo(ply)) return;
+  settlePuzzle(session);
   render();
 }
 
 /**
- * Shows or hides the answer: the winning line from the position on the board, drawn as
+ * Shows or hides the answer: a right line from the position on the board, drawn as
  * numbered arrows like the expected line of a hint in free play.
  */
-async function togglePuzzleAnswer(): Promise<void> {
+function togglePuzzleAnswer(): void {
   const s = session;
   if (!s || s.phase !== 'play') return;
   if (s.answer) {
     s.answer = null;
-    s.message = { text: '이어서 두세요.', tone: 'muted' };
-    render();
-    return;
-  }
-  const token = puzzleToken;
-  const left = s.puzzle.mateIn - puzzleMovesUsed();
-  const moves = game.uciMoves;
-  let line: string[] | null = null;
-  if (s.puzzle.defence === 'still') {
-    // The engine's idea of a pass does not fit a defender that stands still.
-    line = onSolution(s.puzzle, moves) ? s.puzzle.solution.slice(moves.length) : findMateAgainstPassing(game, left);
-  } else if (engine.ready) {
-    s.phase = 'busy';
-    s.message = { text: '정답을 찾는 중…', tone: 'muted' };
-    render();
-    // Keep looking until the mate fits in the moves that are left.
-    const fits = (cand: Candidate) => cand.score.type === 'mate' && cand.score.value > 0 && cand.score.value <= left;
-    const cand = await puzzleSearch(PUZZLE_ANSWER_MS, fits);
-    if (token !== puzzleToken) return;
-    // The engine overlooks some mates; a plain search of every move settles those.
-    if (!cand || !fits(cand)) line = findForcedMate(game, left);
-    // Failing that, a mate the engine did find is still worth showing, even a longer one.
-    if (!line && cand && cand.score.type === 'mate' && cand.score.value > 0) {
-      line = cand.pv;
-      // The engine often cuts a mating line short; read on from its end up to the mate.
-      for (let round = 0; round < 2 * cand.score.value; round += 1) {
-        const status = game.lineStatus(line);
-        if (status.over || status.played < line.length) break;
-        const more = await engine.analyze(game.initialFen, [...moves, ...line], {
-          movetimeMs: EXTEND_MOVETIME_MS,
-          multiPv: 1,
-        });
-        if (token !== puzzleToken) return;
-        const tail = more.candidates[0]?.pv ?? (more.bestMove ? [more.bestMove] : []);
-        if (tail.length === 0) break;
-        line = [...line, ...tail];
-      }
-      // Drop whatever the puzzle's own rules do not allow from the engine's line.
-      line = line.slice(0, game.lineStatus(line).played);
-    }
-    s.phase = 'play';
-  } else if (onSolution(s.puzzle, moves)) {
-    // Without the engine only the printed line is known.
-    line = s.puzzle.solution.slice(moves.length);
-  }
-  if (line && line.length > 0) {
-    s.answer = line;
+    s.message = PUZZLE_PROMPT;
+  } else {
+    const { strayed, rest } = followLine(s.puzzle, game.uciMoves);
     s.revealed = true;
     selected = null;
-    s.message = { text: '화살표의 번호 순서가 정답 수순입니다.', tone: 'muted' };
-  } else {
-    s.message = {
-      text: engine.ready || s.puzzle.defence === 'still'
-        ? '이 국면에서는 남은 수 안에 외통이 없습니다.'
-        : '엔진이 준비되면 정답을 볼 수 있습니다.',
-      tone: 'error',
-    };
+    if (strayed === null) {
+      s.answer = rest;
+      s.message = { text: '화살표의 번호 순서가 정답 수순입니다.', tone: 'muted' };
+    } else {
+      s.message = { text: `${strayed + 1}번째 수가 정답 수순에서 벗어났습니다.`, tone: 'error' };
+    }
   }
   render();
 }
@@ -1174,10 +1042,10 @@ function renderPuzzle(): void {
     return;
   }
 
-  const mine = puzzleSide(s.puzzle);
+  const turn = game.turn;
   const goal = el('div', 'puzzle-goal');
   goal.append(
-    el('strong', sideColorClass(mine), `${SIDE_NAME[mine]} 차례`),
+    el('strong', sideColorClass(turn), `${SIDE_NAME[turn]} 차례`),
     movePips(s.puzzle, puzzleMovesUsed(), 'pips'),
   );
   const message = el('p', `puzzle-message puzzle-${s.message.tone}`, s.message.text);
@@ -1192,11 +1060,11 @@ function renderPuzzle(): void {
     actions.append(button);
   };
   const playing = s.phase === 'play';
-  action(s.answer ? '정답 숨기기' : '정답 보기', () => void togglePuzzleAnswer(), !playing, s.answer ? 'btn btn-on' : 'btn');
+  action(s.answer ? '정답 숨기기' : '정답 보기', togglePuzzleAnswer, !playing, s.answer ? 'btn btn-on' : 'btn');
   // A pass is a legal move, and now and then the waiting move a puzzle calls for.
   action('한수쉼', () => {
     const pass = game.passMove();
-    if (pass) void puzzleMove(pass.uci);
+    if (pass) puzzleMove(pass.uci);
   }, !playing || game.passMove() === null);
   action('다시 풀기', retryPuzzle, game.history.length === 0 && playing);
 
@@ -1205,7 +1073,7 @@ function renderPuzzle(): void {
     // The same numbered list a hint shows for its expected line.
     const steps = el('ol', 'hint-steps');
     game.describeLine(s.answer, s.answer.length).forEach((text, i) => {
-      const step = el('li', `hint-step ${sideColorClass(i % 2 === 0 ? mine : mine === 'cho' ? 'han' : 'cho')}`);
+      const step = el('li', `hint-step ${sideColorClass(i % 2 === 0 ? turn : turn === 'cho' ? 'han' : 'cho')}`);
       step.append(el('span', 'hint-step-no', String(i + 1)), el('span', '', text));
       steps.append(step);
     });
@@ -1628,7 +1496,7 @@ function renderMoves(): void {
 function hintArrows(): Arrow[] {
   const arrows: Arrow[] = [];
   if (session) {
-    const mine = puzzleSide(session.puzzle);
+    const turn = game.turn;
     (session.answer ?? []).forEach((uci, i) => {
       const move = parseUci(uci);
       if (!move) return;
@@ -1636,7 +1504,7 @@ function hintArrows(): Arrow[] {
         from: move.from,
         to: move.to,
         label: String(i + 1),
-        tone: i % 2 === 0 ? mine : mine === 'cho' ? 'han' : 'cho',
+        tone: i % 2 === 0 ? turn : turn === 'cho' ? 'han' : 'cho',
         step: i,
       });
     });
@@ -1711,9 +1579,8 @@ function render(): void {
   els.computerSwap.disabled = outcome.over;
   els.trialBtn.textContent = trial ? '돌아가기' : '놓아보기';
   els.trialBtn.classList.toggle('btn-on', trial !== null);
-  const navBusy = session?.phase === 'busy';
-  els.navFirst.disabled = els.navBack.disabled = navBusy || game.history.length === 0;
-  els.navForward.disabled = els.navLast.disabled = navBusy || future.length === 0;
+  els.navFirst.disabled = els.navBack.disabled = game.history.length === 0;
+  els.navForward.disabled = els.navLast.disabled = future.length === 0;
 }
 
 const IMPORT_HELP =
