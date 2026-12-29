@@ -1784,7 +1784,9 @@ function describeRelayStatus(status: RelayStatus): void {
     showRelayStatus('중계 프로그램에 연결하는 중…');
   } else if (status.kind === 'unreachable') {
     showRelayStatus(
-      '중계 프로그램에 연결할 수 없습니다. 실행 중인지, 주소가 맞는지 확인하세요. 계속 다시 시도합니다.',
+      status.retrying
+        ? '중계 프로그램에 연결할 수 없습니다. 다시 시도하는 중…'
+        : '중계 프로그램에 연결하지 못했습니다. 실행한 뒤 텔레그램 연동을 껐다가 다시 켜세요.',
       'error',
     );
   } else if (status.relaying) {

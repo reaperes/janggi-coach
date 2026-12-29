@@ -10,16 +10,19 @@
 /** The web server passes /relay on to the relay (see vite.config.ts). */
 export const DEFAULT_RELAY_URL = `${window.location.origin}/relay`;
 
-/** Waits between attempts to reopen a stream the browser gave up on, the last one repeating. */
-const REOPEN_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+/**
+ * Waits between attempts to connect. A relay that never answered is given up on after the
+ * last one; one that was connected before keeps being retried at the last wait.
+ */
+const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 
 export type RelayStatus =
   /** Trying to reach the relay for the first time. */
   | { kind: 'connecting' }
   /** Connected. `relaying` is false when the relay has no chat configured yet. */
   | { kind: 'connected'; relaying: boolean }
-  /** The relay cannot be reached right now; it keeps being retried. */
-  | { kind: 'unreachable' };
+  /** The relay cannot be reached. `retrying` is false once it has been given up on. */
+  | { kind: 'unreachable'; retrying: boolean };
 
 export interface RelayHandlers {
   onStatus: (status: RelayStatus) => void;
@@ -42,12 +45,14 @@ export function normalizeRelayUrl(raw: string): string | null {
 export function connectRelay(baseUrl: string, handlers: RelayHandlers): () => void {
   let closed = false;
   let source: EventSource | null = null;
-  let reopenTimer: number | undefined;
+  let retryTimer: number | undefined;
   let failures = 0;
+  let everConnected = false;
   handlers.onStatus({ kind: 'connecting' });
 
   const onHello = (ev: Event): void => {
     failures = 0;
+    everConnected = true;
     let relaying = true;
     try {
       relaying = (JSON.parse((ev as MessageEvent<string>).data) as { relaying?: boolean }).relaying !== false;
@@ -78,22 +83,24 @@ export function connectRelay(baseUrl: string, handlers: RelayHandlers): () => vo
     source = opened;
     opened.addEventListener('hello', onHello);
     opened.addEventListener('screenshot', onScreenshot);
-    // EventSource reconnects by itself after a dropped connection, but gives up for good on
-    // an HTTP error, which is what a proxy or tunnel answers while the relay is down.
+    // The browser would retry a dropped connection without end, yet give up at once on an
+    // HTTP error (what a proxy answers while the relay is down), so retry here instead.
     opened.onerror = () => {
+      opened.close();
       if (closed) return;
-      handlers.onStatus({ kind: 'unreachable' });
-      if (opened.readyState !== EventSource.CLOSED) return;
-      const delay = REOPEN_DELAYS_MS[Math.min(failures, REOPEN_DELAYS_MS.length - 1)];
+      const retrying = everConnected || failures < RETRY_DELAYS_MS.length;
+      handlers.onStatus({ kind: 'unreachable', retrying });
+      if (!retrying) return;
+      const delay = RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length - 1)];
       failures += 1;
-      reopenTimer = window.setTimeout(open, delay);
+      retryTimer = window.setTimeout(open, delay);
     };
   };
   open();
 
   return () => {
     closed = true;
-    window.clearTimeout(reopenTimer);
+    window.clearTimeout(retryTimer);
     source?.close();
   };
 }
