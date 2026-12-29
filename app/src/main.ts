@@ -253,7 +253,7 @@ interface PuzzleSession {
   /** play: waiting for a move. done: the line has ended and is judged. */
   phase: 'play' | 'done';
   message: { text: string; tone: PuzzleTone };
-  /** True once the answer has been played out; solving it afterwards does not count. */
+  /** True once the answer was shown; finishing the line then does not count until a fresh start. */
   revealed: boolean;
   /** The winning line from the position on the board while the answer is shown. */
   answer: string[] | null;
@@ -871,6 +871,8 @@ function openPuzzle(puzzle: Puzzle): void {
 function retryPuzzle(): void {
   if (!session) return;
   resetPuzzleBoard(session.puzzle);
+  // A fresh start counts again, even when the answer was shown before.
+  session.revealed = false;
   settlePuzzle(session);
   render();
 }
@@ -941,9 +943,13 @@ function puzzleMove(uci: string): void {
   // A new move replaces whatever was ahead of this position.
   future = [];
   settlePuzzle(s);
-  if (s.message.tone === 'ok' && !s.revealed) {
-    markSolved(s.puzzle.id);
-    solvedPuzzles = loadSolved();
+  if (s.message.tone === 'ok') {
+    if (s.revealed) {
+      s.message = { text: '정답입니다! 정답을 보고 둔 수순이라 완료로 표시하지 않습니다.', tone: 'ok' };
+    } else {
+      markSolved(s.puzzle.id);
+      solvedPuzzles = loadSolved();
+    }
   }
   render();
 }
@@ -967,9 +973,9 @@ function togglePuzzleAnswer(): void {
     s.message = PUZZLE_PROMPT;
   } else {
     const { strayed, rest } = followLine(s.puzzle, game.uciMoves);
-    s.revealed = true;
     selected = null;
     if (strayed === null) {
+      s.revealed = true;
       s.answer = rest;
       s.message = { text: '화살표의 번호 순서가 정답 수순입니다.', tone: 'muted' };
     } else {
