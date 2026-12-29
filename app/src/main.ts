@@ -228,7 +228,7 @@ let expectedPending = false;
 let deep: { key: string; movetimeMs: number } | null = null;
 let deepToken = 0;
 let deepCandidates: Candidate[] = [];
-/** True once the hint button was pressed for this position: the deep search is then shown. */
+/** True while the hint of this position is switched on: the deep search is then shown. */
 let hintWanted = false;
 /** True from the moment the quick evaluation is scheduled until it has finished. */
 let evalRunning = false;
@@ -1088,8 +1088,9 @@ function requestHint(): void {
   const movetimeMs = HINT_MOVETIME_MS;
   const cacheKey = hintCacheKey();
   hintWanted = true;
-  // The best move starts out selected, so its line shows up without any interaction.
-  selectedHint = 1;
+  // The best move starts out selected, so its line shows up without any interaction. A
+  // hint that was only hidden comes back with the candidate that was being looked at.
+  selectedHint ??= 1;
 
   // Reuse an earlier search of this position unless a longer one is being asked for now.
   const cached = hintCache.get(cacheKey);
@@ -1106,6 +1107,18 @@ function requestHint(): void {
   // Already on its way, or about to start right after the quick evaluation.
   if (running || evalRunning) return;
   void startDeepSearch(movetimeMs);
+}
+
+/**
+ * Hides the hint of this position. The search behind it carries on, so showing it again
+ * takes no waiting; with "always show" on, the next position gets its hint as usual.
+ */
+function hideHint(): void {
+  hintWanted = false;
+  thinking = false;
+  extending = false;
+  hint = [];
+  render();
 }
 
 function showCachedHint(cacheKey: string, cached: CachedHint): void {
@@ -1441,7 +1454,7 @@ function renderEngineStatus(): void {
     els.engineStatus.textContent = `후보 ${hint.length}개의 첫 수입니다. 후보를 누르면 ${LINE_PLIES}수 앞까지 판에 그려집니다.`;
   } else {
     els.engineStatus.textContent = engine.nnueActive
-      ? '엔진 준비 완료 (NNUE). 힌트를 눌러 보세요.'
+      ? '엔진 준비 완료 (NNUE). 힌트 보기를 눌러 보세요.'
       : '엔진 준비 완료 (NNUE 미적용 — 기본 평가 사용).';
   }
 }
@@ -1567,8 +1580,10 @@ function render(): void {
   renderMoves();
   renderPuzzle();
 
-  els.hintBtn.disabled = !engine.ready || thinking || computerThinking || outcome.over;
-  els.hintBtn.textContent = thinking ? '생각 중…' : '힌트';
+  els.hintBtn.disabled = !engine.ready || computerThinking || outcome.over;
+  els.hintBtn.textContent = hintWanted ? '힌트 숨기기' : '힌트 보기';
+  els.hintBtn.classList.toggle('btn-primary', !hintWanted);
+  els.hintBtn.classList.toggle('btn-on', hintWanted);
   els.passBtn.disabled = outcome.over || computerThinking || game.passMove() === null;
 
   const playing = computerSide !== null;
@@ -1767,7 +1782,7 @@ function bindImportEvents(): void {
 
 function bindEvents(): void {
   bindImportEvents();
-  els.hintBtn.addEventListener('click', requestHint);
+  els.hintBtn.addEventListener('click', () => (hintWanted ? hideHint() : requestHint()));
   els.trendPlot.addEventListener('pointermove', (event) => {
     const ply = trendPlyAt(event.clientX);
     if (ply === trendHover) return;
