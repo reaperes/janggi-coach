@@ -1,4 +1,4 @@
-import { GLYPH_SIZE, GLYPH_TEMPLATES } from './glyph-templates';
+import { FACE_TEMPLATES, GLYPH_SIZE, GLYPH_TEMPLATES } from './glyph-templates';
 import { squareKey } from './notation';
 import type { Piece, PieceKind, Side } from './types';
 
@@ -7,8 +7,13 @@ import type { Piece, PieceKind, Side } from './types';
  *
  * This is tuned to one app's board skin (wood board, blue Cho and red Han glyphs on
  * light octagons). The steps are: find the wood-coloured board, locate the grid lines,
- * look for blue/red ink at each of the 90 intersections, and match the ink shape
- * against the glyph templates.
+ * look for the light body of a piece at each of the 90 intersections, and match the ink
+ * shape on it against the glyph templates.
+ *
+ * The app draws its own marks on the board while a piece is selected: a red or blue halo
+ * around the piece, and orange corners or red cross buttons where it can go. They share the
+ * colours of the ink, so ink only counts inside a piece's body, and whatever a mark covers
+ * is left out of the comparison.
  */
 
 export interface Recognition {
@@ -52,6 +57,22 @@ const isLine = (r: number, g: number, b: number) => r + g + b < 330;
 const isBlueInk = (r: number, g: number, b: number) => b > r + 40 && b > g + 20;
 const isRedInk = (r: number, g: number, b: number) => r > g + 60 && r > b + 60;
 const isGlow = (r: number, g: number, b: number) => r > 232 && g > 218 && b > 120 && r - b > 22;
+/** The white or grey (side not to move) body of a piece. */
+const isBody = (r: number, g: number, b: number) => Math.min(r, g, b) > 150 && Math.max(r, g, b) - Math.min(r, g, b) < 40;
+/** The app's orange corners and red cross buttons. */
+const isMark = (r: number, g: number, b: number) => r > 160 && r > g + 75 && r > b + 90;
+
+// Sizes below are fractions of the distance between two ranks.
+/** Pieces up to this radius are advisors or soldiers. */
+const SMALL_RADIUS = 0.32;
+/** Pieces from this radius on are generals. */
+const KING_RADIUS = 0.42;
+/** Radius of the cross button, with a little to spare. */
+const BUTTON_RADIUS = 0.26;
+/** Half the width of the area the face templates cover, centred on the intersection. */
+const FACE_HALF = 0.36;
+const SMALL: PieceKind[] = ['a', 'p'];
+const MEDIUM: PieceKind[] = ['r', 'c', 'n', 'b'];
 
 /** Longest run of `true`, allowing gaps of up to `maxGap` (pieces and lines interrupt the wood). */
 function longestRun(flags: boolean[], maxGap: number): [number, number] | null {
@@ -160,19 +181,21 @@ function resampleMask(
   return out;
 }
 
-const templates = Object.entries(GLYPH_TEMPLATES).map(([key, digits]) => ({
+const parseTemplates = (source: Record<string, string>) => Object.entries(source).map(([key, digits]) => ({
   side: (key === key.toUpperCase() ? 'cho' : 'han') as Side,
   kind: key.toLowerCase() as PieceKind,
   values: Float32Array.from(digits, (d) => Number(d) / 9),
 }));
+const templates = parseTemplates(GLYPH_TEMPLATES);
+const faceTemplates = parseTemplates(FACE_TEMPLATES);
 
 /** Best template for a glyph, plus how far ahead of the runner-up it is (higher = surer). */
-function classify(glyph: Float32Array, side: Side): { kind: PieceKind; margin: number } {
+function classify(glyph: Float32Array, side: Side, small: boolean): { kind: PieceKind; margin: number } {
   let best = Infinity;
   let second = Infinity;
   let kind: PieceKind = 'p';
   for (const t of templates) {
-    if (t.side !== side) continue;
+    if (t.side !== side || SMALL.includes(t.kind) !== small) continue;
     let d = 0;
     for (let i = 0; i < glyph.length; i += 1) d += (glyph[i]! - t.values[i]!) ** 2;
     if (d < best) {
@@ -184,6 +207,28 @@ function classify(glyph: Float32Array, side: Side): { kind: PieceKind; margin: n
     }
   }
   return { kind, margin: second / Math.max(best, 1e-6) };
+}
+
+/**
+ * Like classify, for a piece that is partly covered by a mark. The glyph's outline is not
+ * known then, so the whole face is compared in place, using only the cells in full view.
+ */
+function classifyCovered(
+  face: Float32Array,
+  inView: Float32Array,
+  side: Side,
+  kinds: PieceKind[],
+): { kind: PieceKind; margin: number } {
+  const scored = faceTemplates
+    .filter((t) => t.side === side && kinds.includes(t.kind))
+    .map((t) => {
+      let d = 0;
+      for (let i = 0; i < face.length; i += 1) if (inView[i]! > 0.99) d += (face[i]! - t.values[i]!) ** 2;
+      return { kind: t.kind, d };
+    })
+    .sort((a, b) => a.d - b.d);
+  const [best, second] = scored;
+  return { kind: best!.kind, margin: second ? second.d / Math.max(best!.d, 1e-6) : Infinity };
 }
 
 async function loadPixels(source: Blob): Promise<{ pixels: Pixels; canvas: HTMLCanvasElement }> {
@@ -204,6 +249,17 @@ async function loadPixels(source: Blob): Promise<{ pixels: Pixels; canvas: HTMLC
   bitmap.close();
   const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
   return { pixels: { data: image.data, width: image.width, height: image.height }, canvas };
+}
+
+/** The kinds a piece can be, going by the radius of its body. */
+const kindsOfSize = (radius: number): PieceKind[] =>
+  radius < SMALL_RADIUS ? SMALL : radius < KING_RADIUS ? MEDIUM : ['k'];
+
+/** True on the orange corners the app draws around a point, `spare` wider on every side. */
+function inCorner(x: number, y: number, spare: number): boolean {
+  const near = Math.min(Math.abs(x), Math.abs(y));
+  const far = Math.max(Math.abs(x), Math.abs(y));
+  return far > 0.26 - spare && far < 0.32 + spare && near > 0.13 - spare;
 }
 
 export async function recognizeScreenshot(source: Blob): Promise<Recognition> {
@@ -273,7 +329,7 @@ export async function recognizeScreenshot(source: Blob): Promise<Recognition> {
     ROWS,
   );
 
-  // 3. Pieces: coloured ink in a window around each intersection.
+  // 3. Pieces: a light body around the intersection, with coloured ink on it.
   const half = Math.round(0.47 * gdy);
   const size = half * 2;
   const windowArea = size * size;
@@ -284,43 +340,124 @@ export async function recognizeScreenshot(source: Blob): Promise<Recognition> {
     kind: PieceKind;
     margin: number;
     glow: number;
+    /** Brightness of the rim: the app greys out the pieces of the side not to move. */
+    shade: number;
+    small: boolean;
+  }
+  /** A piece under a cross button, whose side and kind need the rest of the board. */
+  interface Hidden extends Omit<Found, 'side' | 'kind' | 'margin'> {
+    radius: number;
+    faces: Record<Side, Float32Array>;
+    inView: Float32Array;
   }
   const found: Found[] = [];
+  const hidden: Hidden[] = [];
   const blue = new Uint8Array(windowArea);
   const red = new Uint8Array(windowArea);
+  const view = new Uint8Array(windowArea);
+  const pixelAt = (x: number, y: number): [number, number, number] | null => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return null;
+    const i = (y * width + x) * 4;
+    return [data[i]!, data[i + 1]!, data[i + 2]!];
+  };
+  const faceHalf = Math.round(FACE_HALF * gdy);
+  const faceOf = (mask: Uint8Array) =>
+    resampleMask(mask, size, half - faceHalf, half - faceHalf, 2 * faceHalf, 2 * faceHalf);
   for (let row = 0; row < ROWS; row += 1) {
     for (let col = 0; col < COLS; col += 1) {
       const cx = Math.round(left + gx0 + col * gdx);
       const cy = Math.round(top + gy0 + row * gdy);
+
+      // The outermost body pixel in each of 16 directions. A mark on an empty point has at
+      // most a little white in the middle; a covered piece still shows most of its rim.
+      const reach: number[] = [];
+      for (let k = 0; k < 16; k += 1) {
+        const angle = (k * Math.PI) / 8;
+        let last = 0;
+        for (let d = Math.round(0.18 * gdy); d <= half; d += 1) {
+          const p = pixelAt(Math.round(cx + d * Math.cos(angle)), Math.round(cy + d * Math.sin(angle)));
+          if (p && isBody(...p)) last = d;
+        }
+        if (last > 0) reach.push(last);
+      }
+      if (reach.length < 7) continue;
+      reach.sort((a, b) => a - b);
+      const radius = reach[reach.length >> 1]!;
+
       blue.fill(0);
       red.fill(0);
+      view.fill(1);
       let nBlue = 0;
       let nRed = 0;
       let glow = 0;
+      let nButton = 0;
+      let buttonArea = 0;
+      let nRim = 0;
+      let rimSum = 0;
+      const corners = [0, 0, 0, 0];
+      let cornerArea = 0;
       for (let dy = 0; dy < size; dy += 1) {
-        const y = cy - half + dy;
-        if (y < 0 || y >= height) continue;
         for (let dx = 0; dx < size; dx += 1) {
-          const x = cx - half + dx;
-          if (x < 0 || x >= width) continue;
-          const i = (y * width + x) * 4;
-          const r = data[i]!;
-          const g = data[i + 1]!;
-          const b = data[i + 2]!;
-          if (isBlueInk(r, g, b)) {
-            blue[dy * size + dx] = 1;
-            nBlue += 1;
-          } else if (isRedInk(r, g, b)) {
-            red[dy * size + dx] = 1;
-            nRed += 1;
-          } else if (isGlow(r, g, b)) {
+          const ox = dx - half;
+          const oy = dy - half;
+          const p = pixelAt(cx + ox, cy + oy);
+          if (!p) continue;
+          const at = dy * size + dx;
+          const distance = Math.hypot(ox, oy);
+          const mark = isMark(...p);
+          // The ring of the cross button outside its white cross.
+          if (distance > 0.12 * gdy && distance < 0.2 * gdy) {
+            buttonArea += 1;
+            if (mark) nButton += 1;
+          }
+          if (inCorner(ox / gdy, oy / gdy, 0)) {
+            cornerArea += 1;
+            if (mark) corners[(ox > 0 ? 1 : 0) + (oy > 0 ? 2 : 0)]! += 1;
+          }
+          // Outside the reach of a cross button, so covered pieces compare with the others.
+          if (distance > 0.245 * gdy && distance < radius && isBody(...p)) {
+            nRim += 1;
+            rimSum += p[0] + p[1] + p[2];
+          }
+          if (distance < radius * 0.9) {
+            if (isBlueInk(...p)) {
+              blue[at] = 1;
+              nBlue += 1;
+            } else if (isRedInk(...p)) {
+              red[at] = 1;
+              nRed += 1;
+            }
+          } else if (isGlow(...p)) {
             glow += 1;
           }
         }
       }
-      if (Math.max(nBlue, nRed) < windowArea * 0.025) continue;
+      const seen = { row, col, glow: glow / windowArea, shade: nRim > 0 ? rimSum / nRim / 3 : 0, small: radius / gdy < SMALL_RADIUS };
+
+      const button = nButton > buttonArea * 0.7;
+      const cornered = corners.filter((n) => n > (cornerArea / 4) * 0.5).length >= 3;
+      if (button || cornered) {
+        for (let at = 0; at < windowArea; at += 1) {
+          const ox = (at % size) - half;
+          const oy = Math.floor(at / size) - half;
+          const covered = button ? Math.hypot(ox, oy) < BUTTON_RADIUS * gdy : inCorner(ox / gdy, oy / gdy, 0.03);
+          if (!covered) continue;
+          nBlue -= blue[at]!;
+          nRed -= red[at]!;
+          blue[at] = red[at] = view[at] = 0;
+        }
+      }
+      if (button) {
+        hidden.push({ ...seen, radius: radius / gdy, faces: { cho: faceOf(blue), han: faceOf(red) }, inView: faceOf(view) });
+        continue;
+      }
+      if (Math.max(nBlue, nRed) < windowArea * 0.02) continue;
       const side: Side = nBlue > nRed ? 'cho' : 'han';
       const mask = side === 'cho' ? blue : red;
+      if (cornered) {
+        found.push({ ...seen, side, ...classifyCovered(faceOf(mask), faceOf(view), side, kindsOfSize(radius / gdy)) });
+        continue;
+      }
       let minX = size;
       let maxX = -1;
       let minY = size;
@@ -335,7 +472,7 @@ export async function recognizeScreenshot(source: Blob): Promise<Recognition> {
         }
       }
       const glyph = resampleMask(mask, size, minX, minY, maxX - minX + 1, maxY - minY + 1);
-      found.push({ row, col, side, ...classify(glyph, side), glow: glow / windowArea });
+      found.push({ ...seen, side, ...classify(glyph, side, radius / gdy < SMALL_RADIUS) });
     }
   }
   if (found.length === 0) {
@@ -348,6 +485,35 @@ export async function recognizeScreenshot(source: Blob): Promise<Recognition> {
   let choOnTop = false;
   if (choKing) choOnTop = choKing.row < ROWS / 2;
   else if (hanKing) choOnTop = hanKing.row >= ROWS / 2;
+
+  // A cross button hides nearly the whole glyph. It only sits on pieces that can be taken,
+  // so the side is the one whose pieces have the same shade, and the size tells the rest:
+  // a small piece is an advisor in its own palace and a soldier anywhere else.
+  const shadeOf = (side: Side, small: boolean) => {
+    const own = found.filter((p) => p.side === side);
+    const sameSize = own.filter((p) => p.small === small);
+    const shades = (sameSize.length > 0 ? sameSize : own).map((p) => p.shade).sort((a, b) => a - b);
+    return shades[shades.length >> 1] ?? 0;
+  };
+  for (const p of hidden) {
+    const choShade = shadeOf('cho', p.small);
+    const hanShade = shadeOf('han', p.small);
+    const side: Side = Math.abs(p.shade - choShade) < Math.abs(p.shade - hanShade) ? 'cho' : 'han';
+    const sideIsClear = Math.abs(choShade - hanShade) > 12;
+    const atHome = (side === 'cho') === choOnTop ? p.row <= 2 : p.row >= ROWS - 3;
+    const at = { row: p.row, col: p.col, glow: p.glow, shade: p.shade, small: p.small, side };
+    if (p.small) {
+      found.push({ ...at, kind: atHome && p.col >= 3 && p.col <= 5 ? 'a' : 'p', margin: sideIsClear ? Infinity : 0 });
+      continue;
+    }
+    // Only the edges of the glyph show, so leave out kinds that are all on the board and
+    // always ask for a second look.
+    const count = (kind: PieceKind) => found.filter((q) => q.side === side && q.kind === kind).length;
+    const open = kindsOfSize(p.radius).filter((kind) => count(kind) < (kind === 'k' ? 1 : 2));
+    const kinds = open.length > 0 ? open : MEDIUM;
+    const { kind } = classifyCovered(p.faces[side], p.inView, side, kinds);
+    found.push({ ...at, kind, margin: kinds.length === 1 && sideIsClear ? Infinity : 0 });
+  }
 
   const pieces = new Map<string, Piece>();
   const uncertain: string[] = [];
