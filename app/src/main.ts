@@ -23,6 +23,8 @@ const STORAGE_KEY = 'janggi-coach:v1';
 const AUTO_HINT_STORAGE_KEY = 'janggi-coach:auto-hint';
 /** Whether those hints are limited to the user's own turns. */
 const MINE_HINT_STORAGE_KEY = 'janggi-coach:auto-hint-mine';
+/** Whether those hints were hidden with the button, which lasts until it is pressed again. */
+const PAUSED_HINT_STORAGE_KEY = 'janggi-coach:auto-hint-paused';
 const MULTI_PV = 3;
 /** How many moves of a hint's expected line are drawn on the board. */
 const LINE_PLIES = 16;
@@ -233,6 +235,8 @@ let deepToken = 0;
 let deepCandidates: Candidate[] = [];
 /** True while the hint of this position is switched on: the deep search is then shown. */
 let hintWanted = false;
+/** True after the hint was hidden with the button: automatic hints wait for the next press. */
+let autoHintPaused = false;
 /** True from the moment the quick evaluation is scheduled until it has finished. */
 let evalRunning = false;
 /** True while `evaluation` still belongs to the previous position and a new one is on its way. */
@@ -1118,12 +1122,21 @@ function requestHint(): void {
   void startDeepSearch(movetimeMs);
 }
 
+function pauseAutoHint(paused: boolean): void {
+  autoHintPaused = paused;
+  try {
+    localStorage.setItem(PAUSED_HINT_STORAGE_KEY, paused ? '1' : '0');
+  } catch {
+    // Carry on without saving when storage is unavailable.
+  }
+}
+
 /**
  * Whether the position on the board gets its hint without a press. "Only my turns" goes by
  * the side the user plays: the one the computer does not have, or the one at the bottom.
  */
 function wantsAutoHint(): boolean {
-  if (session || !els.hintAuto.checked) return false;
+  if (session || !els.hintAuto.checked || autoHintPaused) return false;
   if (!els.hintMine.checked) return true;
   const mine: Side = computerSide ? (computerSide === 'cho' ? 'han' : 'cho') : flipped ? 'han' : 'cho';
   return game.turn === mine;
@@ -1131,7 +1144,7 @@ function wantsAutoHint(): boolean {
 
 /**
  * Hides the hint of this position. The search behind it carries on, so showing it again
- * takes no waiting; with "always show" on, the next position gets its hint as usual.
+ * takes no waiting.
  */
 function hideHint(): void {
   hintWanted = false;
@@ -1802,7 +1815,12 @@ function bindImportEvents(): void {
 
 function bindEvents(): void {
   bindImportEvents();
-  els.hintBtn.addEventListener('click', () => (hintWanted ? hideHint() : requestHint()));
+  els.hintBtn.addEventListener('click', () => {
+    // The button also stops and resumes the automatic hints, so a hidden hint stays hidden.
+    pauseAutoHint(hintWanted);
+    if (hintWanted) hideHint();
+    else requestHint();
+  });
   els.trendPlot.addEventListener('pointermove', (event) => {
     const ply = trendPlyAt(event.clientX);
     if (ply === trendHover) return;
@@ -1817,11 +1835,13 @@ function bindEvents(): void {
   try {
     els.hintAuto.checked = localStorage.getItem(AUTO_HINT_STORAGE_KEY) === '1';
     els.hintMine.checked = localStorage.getItem(MINE_HINT_STORAGE_KEY) === '1';
+    autoHintPaused = localStorage.getItem(PAUSED_HINT_STORAGE_KEY) === '1';
   } catch {
     // Starts switched off when storage is unavailable.
   }
   els.hintMine.disabled = !els.hintAuto.checked;
   els.hintAuto.addEventListener('change', () => {
+    pauseAutoHint(false);
     els.hintMine.disabled = !els.hintAuto.checked;
     try {
       localStorage.setItem(AUTO_HINT_STORAGE_KEY, els.hintAuto.checked ? '1' : '0');
